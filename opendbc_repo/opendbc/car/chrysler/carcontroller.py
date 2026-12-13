@@ -20,6 +20,7 @@ class CarController(CarControllerBase):
     self.hud_count = 0
     self.last_lkas_falling_edge = 0
     self.lkas_control_bit_prev = False
+    self.lkas_control_bit_cmd_prev = False
     self.last_button_frame = 0
     self.jeep_hold_replay = "REPLAY" in os.environ
     self.jeep_decel = -2.0
@@ -39,6 +40,10 @@ class CarController(CarControllerBase):
     can_sends = []
 
     lkas_active = CC.latActive and self.lkas_control_bit_prev
+    if self.CP.carFingerprint in CUSW_CARS:
+      # CUSW disengages controls_allowed immediately on ACC off or brake press;
+      # match it here to avoid a 1-frame pipeline delay before starting ramp-down.
+      lkas_active = lkas_active and CS.out.cruiseState.enabled and not CS.out.brakePressed
 
     # cruise buttons
     if (self.frame - self.last_button_frame) * DT_CTRL > 0.05:
@@ -116,13 +121,28 @@ class CarController(CarControllerBase):
       if _projection is not None:
         _projection.input(new_torque, self.params.STEER_MAX, self.apply_torque_last, CS.out.steeringTorqueEps, self.params, limiter='measured')
       apply_torque = apply_meas_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorqueEps, self.params)
+
+      lkas_control_bit_cmd = lkas_control_bit
       if not lkas_active or not lkas_control_bit:
-        apply_torque = 0
+        if self.CP.carFingerprint in CUSW_CARS and self.apply_torque_last != 0:
+          # CUSW faults if torque is slammed to zero, ramp down at MAX_RATE_DOWN
+          if self.apply_torque_last > 0:
+            apply_torque = max(self.apply_torque_last - self.params.STEER_DELTA_DOWN, 0)
+          else:
+            apply_torque = min(self.apply_torque_last + self.params.STEER_DELTA_DOWN, 0)
+          # keep LKAS active on CAN until torque reaches zero
+          if apply_torque != 0:
+            lkas_control_bit_cmd = True
+        else:
+          apply_torque = 0
+      if not lkas_control_bit_cmd and self.lkas_control_bit_cmd_prev:
+        self.last_lkas_falling_edge = self.frame
+      self.lkas_control_bit_cmd_prev = lkas_control_bit_cmd
       self.apply_torque_last = apply_torque
 
-      can_sends.append(chryslercan.create_lkas_command(self.packer, self.CP, int(apply_torque), lkas_control_bit))
+      can_sends.append(chryslercan.create_lkas_command(self.packer, self.CP, int(apply_torque), lkas_control_bit_cmd))
       if _projection is not None:
-        _projection.emit('chrysler.LKAS_COMMAND', apply_torque, lkas_control_bit, can_sends[-1])
+        _projection.emit('chrysler.LKAS_COMMAND', apply_torque, lkas_control_bit_cmd, can_sends[-1])
 
     if brake_hold_supported(self.CP) and self.CP.safetyConfigs[0].safetyParam == 4:
       withdraw = bool(aol_qualified(self.CP, marked_only=True) and CS.aol_pause_longitudinal and
