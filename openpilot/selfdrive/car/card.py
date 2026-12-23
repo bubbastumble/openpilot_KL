@@ -337,6 +337,17 @@ class Car:
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
       self.CP = self.CI.CP
 
+      # Read-only TPMS snapshot from RF Hub while Panda is still in ELM327 mode
+      if self.CP.carFingerprint == "JEEP_CHEROKEE_5TH_GEN":
+        try:
+          from openpilot.starpilot.galaxy.tpms_uds import persist_tpms, query_cusw_tpms
+          tpms = query_cusw_tpms(self.can_callbacks[0], self.can_callbacks[1], bus=0)
+          if tpms:
+            persist_tpms(tpms)
+            cloudlog.info(f"TPMS updated: {tpms}")
+        except Exception:
+          cloudlog.exception("Failed to query CUSW TPMS")
+
       # continue onto next fingerprinting step in pandad
       self.params.put_bool("FirmwareQueryDone", True, block=True)
     else:

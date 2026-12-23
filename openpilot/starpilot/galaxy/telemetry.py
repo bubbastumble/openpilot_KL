@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any, Dict
 
-from cereal import messaging
+from openpilot.cereal import messaging
 from openpilot.common.params import Params
 
 
@@ -35,8 +35,8 @@ _telemetry_last_client_ts = 0.0
 _TELEMETRY_CLIENT_IDLE_TIMEOUT_S = 600.0  # Keep polling for 10 mins after last request
 _TELEMETRY_POLL_INTERVAL_S = 0.25         # 4 Hz update rate
 
-# Last known state persisted across ignition cycles
-_LAST_KNOWN_FILE = "/data/params/d/CarLastKnownTelemetry"
+# Last known state persisted across ignition cycles (outside /data/params/d so manager startup won't wipe it)
+_LAST_KNOWN_FILE = "/data/car_last_known_telemetry.json"
 
 # In-memory live state
 _telemetry_state: Dict[str, Any] = {
@@ -63,11 +63,17 @@ _telemetry_state: Dict[str, Any] = {
     "odometerKm": 123041,
   },
   "tpms": {
-    "flPsi": 35.0,
-    "frPsi": 35.5,
-    "rlPsi": 34.5,
-    "rrPsi": 35.0,
+    "flPsi": 0.0,
+    "frPsi": 0.0,
+    "rlPsi": 0.0,
+    "rrPsi": 0.0,
+    "flLow": False,
+    "frLow": False,
+    "rlLow": False,
+    "rrLow": False,
+    "recommendedPsi": 36.0,
     "warning": False,
+    "updatedAt": 0.0,
   },
   "diagnostics": {
     "checkEngineLight": False,
