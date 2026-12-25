@@ -54,7 +54,8 @@ class CarInterface(CarInterfaceBase):
 
     # Jeep
     elif candidate == CAR.JEEP_CHEROKEE_5TH_GEN:
-      ret.steerActuatorDelay = 0.25
+      ret.steerActuatorDelay = 0.30
+      ret.lateralTuning.torque.steeringAngleDeadzoneDeg = 0.35
 
     elif candidate in (CAR.JEEP_GRAND_CHEROKEE, CAR.JEEP_GRAND_CHEROKEE_2019):
       ret.steerActuatorDelay = 0.2
