@@ -202,9 +202,9 @@ class TestCuswCurveCruise(unittest.TestCase):
         self.assertLess(low_cluster, set_val - 5.0)
         self.assertGreaterEqual(low_cluster * conv, MIN_SPEED)
 
-        # Phase 2: straight road after curve -> restores cleanly back to exact driver set speed
+        # Phase 2: straight road after curve -> holds for 3.5s then restores cleanly back to exact driver set speed
         t2 = t + 250 * DT_CTRL_NS
-        for i in range(400):
+        for i in range(1000):
           now = t2 + i * DT_CTRL_NS
           model_ns = t2 + (i // 5) * DT_MDL_NS
           cs = _make_cs(speed_cluster_ms=cluster * conv, v_ego=cluster * conv)
@@ -396,12 +396,12 @@ class TestCuswCurveCruise(unittest.TestCase):
         cluster_mph -= 1.0
     self.assertLess(cluster_mph, 65.0)
 
-    # Model goes stale -> smoothly sends INCREASE back toward 65 mph
+    # Model goes stale -> smoothly sends INCREASE back toward 65 mph once 3.5s curve hold expires
     t_stale = t2 + 60 * DT_CTRL_NS
     last_good_ns = t2 + 59 // 5 * DT_MDL_NS
     saw_restore = False
     for i in range(40):
-      now = t_stale + 600_000_000 + i * DT_CTRL_NS
+      now = t_stale + 4_000_000_000 + i * DT_CTRL_NS
       cmd = ctrl.update(_make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=last_good_ns), now)
       if cmd == SEND_BUTTON_INCREASE:
         saw_restore = True
@@ -434,13 +434,16 @@ class TestCuswCurveCruise(unittest.TestCase):
 
   def test_speed_cluster_hysteresis_boundary_metric_and_imperial(self):
     ctrl = CuswCurveCruise(enabled=True)
-    # 1.4 kph diff in metric: stays holding
+    # 0.9 kph diff in metric: stays holding (DECREASE_HYSTERESIS_KPH = 1.0)
     ctrl.driver_set_speed_ms = 100.0 * KPH_TO_MS
-    desired, _, _ = ctrl._desired_state(98.6 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    desired, _, _ = ctrl._desired_state(99.1 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
     self.assertEqual(desired, "holding")
-    # 1.6 kph diff in metric: starts decreasing
-    desired, _, _ = ctrl._desired_state(98.4 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    # 1.2 kph diff in metric: starts decreasing earlier into curves
+    desired, _, _ = ctrl._desired_state(98.8 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
     self.assertEqual(desired, "decreasing")
+    # Hold suppresses increase between back-to-back turns
+    desired, _, _ = ctrl._desired_state(100.0 * KPH_TO_MS, 95.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True, hold_increase=True)
+    self.assertEqual(desired, "holding")
     # While already decreasing, continues down to integer match (99 vs 100)
     ctrl.state = "decreasing"
     desired, _, _ = ctrl._desired_state(99.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)

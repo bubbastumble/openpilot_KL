@@ -43,6 +43,10 @@ MANUAL_BUTTON_HOLD_MAX_NS = 5_000_000_000
 MODEL_MAX_AGE_NS = 500_000_000
 HYSTERESIS_KPH = 1.5
 HYSTERESIS_MS = HYSTERESIS_KPH * KPH_TO_MS
+DECREASE_HYSTERESIS_KPH = 1.0
+DECREASE_HYSTERESIS_MS = DECREASE_HYSTERESIS_KPH * KPH_TO_MS
+CURVE_RELEASE_HOLD_S = 3.5
+CURVE_RELEASE_HOLD_NS = int(CURVE_RELEASE_HOLD_S * 1e9)
 RESTORE_TOLERANCE_MS = 0.1
 
 SPEED_BUTTONS = frozenset({"accelCruise", "decelCruise", "setCruise"})
@@ -116,6 +120,7 @@ class CuswCurveCruise:
 
     self._last_model_ns = 0
     self._target_ms: float | None = None
+    self._release_hold_until_ns = 0
 
     self.state = "inactive"
     self._pre_active_dir = ""
@@ -134,6 +139,7 @@ class CuswCurveCruise:
     self._target_filter.reset()
     self._last_model_ns = 0
     self._target_ms = None
+    self._release_hold_until_ns = 0
     self.state = "inactive"
     self._pre_active_dir = ""
     self.pre_active_timer = 0
@@ -254,7 +260,8 @@ class CuswCurveCruise:
       return SEND_BUTTON_DECREASE
     return SEND_BUTTON_NONE
 
-  def _desired_state(self, target_ms: float, cluster_ms: float, driver_set_ms: float, is_metric: bool) -> tuple[str, int, int]:
+  def _desired_state(self, target_ms: float, cluster_ms: float, driver_set_ms: float, is_metric: bool,
+                     *, hold_increase: bool = False) -> tuple[str, int, int]:
     speed_conv = MS_TO_KPH if is_metric else MS_TO_MPH
     v_target = round(target_ms * speed_conv)
     v_cluster = round(cluster_ms * speed_conv)
@@ -262,8 +269,8 @@ class CuswCurveCruise:
     v_min = math.ceil(MIN_SPEED * speed_conv - 1e-9)
 
     can_decrease_cont = v_target < v_cluster and v_cluster > v_min
-    can_decrease_start = target_ms < cluster_ms - HYSTERESIS_MS and can_decrease_cont
-    can_increase_cont = v_target > v_cluster and v_cluster < v_driver
+    can_decrease_start = target_ms < cluster_ms - DECREASE_HYSTERESIS_MS and can_decrease_cont
+    can_increase_cont = (not hold_increase) and v_target > v_cluster and v_cluster < v_driver
     restoring_to_driver = (
       self._modified_set_speed
       and target_ms >= driver_set_ms - RESTORE_TOLERANCE_MS
@@ -388,13 +395,22 @@ class CuswCurveCruise:
     # Never request a speed above the driver's baseline set speed.
     target_ms = min(driver_set_ms, max(min(MIN_SPEED, driver_set_ms), target_ms))
 
+    # Hold off ramping back up for CURVE_RELEASE_HOLD_S after any curve slowdown
+    # so back-to-back turns (S-curves) don't surge between corners.
+    if target_ms < driver_set_ms - DECREASE_HYSTERESIS_MS:
+      self._release_hold_until_ns = now_ns + CURVE_RELEASE_HOLD_NS
+    hold_increase = now_ns < self._release_hold_until_ns
+
     self.is_ready = True
-    desired_state, v_cluster, v_driver = self._desired_state(target_ms, cluster_ms, driver_set_ms, is_metric)
+    desired_state, v_cluster, v_driver = self._desired_state(
+      target_ms, cluster_ms, driver_set_ms, is_metric, hold_increase=hold_increase,
+    )
     cmd = self._step_state_machine(desired_state)
     self.is_ready_prev = self.is_ready
 
     if cmd == SEND_BUTTON_DECREASE:
       self._modified_set_speed = True
+      self._release_hold_until_ns = now_ns + CURVE_RELEASE_HOLD_NS
     elif v_cluster >= v_driver:
       self._modified_set_speed = False
 
