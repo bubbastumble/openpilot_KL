@@ -475,6 +475,25 @@ class Car:
     self.slc_match_on_engage = self.slc_transport_available and self.read_slc_match_on_engage()
     self.slc_source_floor_ns = 0
 
+    self.cusw_curve_cruise = None
+    if self.CP.carFingerprint == "JEEP_CHEROKEE_5TH_GEN":
+      if 'modelV2' not in subscribed_services:
+        prev_ignore_alive = list(self.sm.ignore_alive)
+        prev_ignore_valid = list(self.sm.ignore_valid)
+        prev_ignore_avg_freq = list(self.sm.ignore_average_freq)
+        subscribed_services.append('modelV2')
+        self.sm = messaging.SubMaster(subscribed_services,
+                                      ignore_alive=prev_ignore_alive,
+                                      ignore_valid=prev_ignore_valid,
+                                      ignore_avg_freq=prev_ignore_avg_freq)
+      for ignored in (self.sm.ignore_alive, self.sm.ignore_valid, self.sm.ignore_average_freq):
+        if 'modelV2' not in ignored:
+          ignored.append('modelV2')
+      from openpilot.starpilot.car.cusw_curve_cruise import CURVE_SPEED_PARAM, CuswCurveCruise
+      self.cusw_curve_cruise = CuswCurveCruise(enabled=self.params.get_bool(CURVE_SPEED_PARAM))
+      if hasattr(self.CI, 'CS'):
+        self.CI.CS.redneck_send_button = 0
+
     if not self.ioniq6_previous_cp_saved:
       self.save_previous_car_params()
 
@@ -1915,6 +1934,9 @@ class Car:
         update_subaru_sng(self, CS, CC, now_nanos)
         from openpilot.starpilot.car.subaru.stop_start_caller import update as update_subaru_startup
         update_subaru_startup(self, now_nanos)
+      cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+      if cusw_curve is not None:
+        self.CI.CS.redneck_send_button = cusw_curve.update(CS, CC, self.sm, now_nanos, is_metric=self.is_metric)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:
@@ -1931,6 +1953,12 @@ class Car:
           self._clear_learning_evidence()
 
       self.CC_prev = CC
+    else:
+      cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+      if cusw_curve is not None:
+        cusw_curve.reset()
+        if hasattr(self.CI, 'CS'):
+          self.CI.CS.redneck_send_button = 0
 
   def step(self):
     CS, RD = self.state_update(defer_radar=True)
@@ -1993,6 +2021,9 @@ class Car:
         if getattr(self, 'slc_transport_available', False):
           self.slc_match_on_engage = self.read_slc_match_on_engage()
         self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
+        cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+        if cusw_curve is not None:
+          cusw_curve.set_enabled(self.params.get_bool("CurveSpeedController"))
         for name in ('bluepilot_inputs', 'hands_free_cluster_input'):
           source = getattr(self.CI.CC, name, None)
           if source is not None:

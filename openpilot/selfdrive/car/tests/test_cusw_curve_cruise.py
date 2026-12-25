@@ -1,0 +1,460 @@
+"""Pure-Python unit tests for JEEP_CHEROKEE_5TH_GEN Redneck Curve Cruise."""
+
+from types import SimpleNamespace
+import math
+import unittest
+
+from openpilot.starpilot.car.cusw_curve_cruise import (
+  CUSW_FINGERPRINT,
+  CuswCurveCruise,
+  DECREASE_INACTIVE_TIMER,
+  DT_CTRL,
+  INCREASE_INACTIVE_TIMER,
+  KPH_TO_MS,
+  MANUAL_BUTTON_HOLD_MAX_NS,
+  MANUAL_BUTTON_INACTIVE_NS,
+  MODEL_MAX_AGE_NS,
+  MS_TO_KPH,
+  MS_TO_MPH,
+  SEND_BUTTON_DECREASE,
+  SEND_BUTTON_INCREASE,
+  SEND_BUTTON_NONE,
+  is_supported,
+)
+from openpilot.starpilot.curve_speed.target import MIN_SPEED
+
+MPH_TO_MS = 1.609344 / 3.6
+DT_CTRL_NS = int(round(DT_CTRL * 1e9))
+DT_MDL_NS = 50_000_000
+
+
+class _FakeEnum:
+  def __init__(self, raw: int):
+    self.raw = raw
+
+
+def _make_cs(
+  *,
+  speed_cluster_ms: float = 65.0 * MPH_TO_MS,
+  speed_ms: float | None = None,
+  v_ego: float = 65.0 * MPH_TO_MS,
+  enabled: bool = True,
+  gas_pressed: bool = False,
+  brake_pressed: bool = False,
+  can_valid: bool = True,
+  can_timeout: bool = False,
+  acc_faulted: bool = False,
+  standstill: bool = False,
+  button_events: list | None = None,
+):
+  return SimpleNamespace(
+    cruiseState=SimpleNamespace(
+      enabled=enabled,
+      speedCluster=speed_cluster_ms,
+      speed=speed_cluster_ms if speed_ms is None else speed_ms,
+    ),
+    vEgo=v_ego,
+    gasPressed=gas_pressed,
+    brakePressed=brake_pressed,
+    canValid=can_valid,
+    canTimeout=can_timeout,
+    accFaulted=acc_faulted,
+    standstill=standstill,
+    buttonEvents=button_events or [],
+  )
+
+
+def _make_cc(*, enabled: bool = True, override: bool = False, cancel: bool = False, resume: bool = False):
+  return SimpleNamespace(
+    enabled=enabled,
+    cruiseControl=SimpleNamespace(override=override, cancel=cancel, resume=resume),
+  )
+
+
+def _make_model(curvature: float, *, speed_ms: float = 29.0, distance_m: float = 40.0, points: int = 10):
+  distances = [distance_m * i / (points - 1) for i in range(points)]
+  rates = [curvature * speed_ms for _ in range(points)]
+  velocities = [speed_ms for _ in range(points)]
+  return SimpleNamespace(
+    orientationRate=SimpleNamespace(z=rates),
+    velocity=SimpleNamespace(x=velocities),
+    position=SimpleNamespace(x=distances),
+  )
+
+
+def _make_sm(*, model=None, model_ns: int = 0, seen: bool = True, valid: bool = True):
+  return _FakeSubMaster(model=model, model_ns=model_ns, seen=seen, valid=valid)
+
+
+class _FakeSubMaster:
+  def __init__(self, *, model=None, model_ns: int = 0, seen: bool = True, valid: bool = True):
+    self.seen = {"modelV2": seen}
+    self.valid = {"modelV2": valid}
+    self.logMonoTime = {"modelV2": model_ns}
+    self._model = model
+
+  def __getitem__(self, key: str):
+    if key == "modelV2":
+      return self._model
+    raise KeyError(key)
+
+
+class TestCuswCurveCruise(unittest.TestCase):
+  def test_platform_gating(self):
+    self.assertTrue(is_supported(SimpleNamespace(carFingerprint=CUSW_FINGERPRINT)))
+    self.assertFalse(is_supported(SimpleNamespace(carFingerprint="JEEP_GRAND_CHEROKEE_2019")))
+    self.assertFalse(is_supported(SimpleNamespace(carFingerprint="CHRYSLER_PACIFICA_2020")))
+
+  def test_live_toggle_off_resets_and_outputs_zero(self):
+    ctrl = CuswCurveCruise(enabled=False)
+    t = 1_000_000_000
+    sm = _make_sm(model=_make_model(0.01), model_ns=t)
+    cs = _make_cs()
+    cc = _make_cc()
+    self.assertEqual(ctrl.update(cs, cc, sm, t, is_metric=False), SEND_BUTTON_NONE)
+    self.assertIsNone(ctrl.driver_set_speed_ms)
+
+    # Enable live while already cruising: locks current cluster speed
+    ctrl.set_enabled(True)
+    for i in range(40):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      sm = _make_sm(model=_make_model(0.01), model_ns=model_ns)
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=False)
+    self.assertEqual(cmd, SEND_BUTTON_DECREASE)
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, 65.0 * MPH_TO_MS)
+
+    # Disable live: immediately outputs 0 and clears baseline speed
+    ctrl.set_enabled(False)
+    self.assertEqual(ctrl.update(cs, cc, sm, now + DT_CTRL_NS, is_metric=False), SEND_BUTTON_NONE)
+    self.assertIsNone(ctrl.driver_set_speed_ms)
+    self.assertEqual(ctrl.state, "inactive")
+
+    # Re-enable live at a new cluster speed: locks the new speed, never stale 65 mph
+    cs_new = _make_cs(speed_cluster_ms=55.0 * MPH_TO_MS, v_ego=55.0 * MPH_TO_MS)
+    ctrl.set_enabled(True)
+    self.assertEqual(ctrl.update(cs_new, cc, _make_sm(model=_make_model(0.0), model_ns=now + 2 * DT_CTRL_NS), now + 2 * DT_CTRL_NS), SEND_BUTTON_NONE)
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, 55.0 * MPH_TO_MS)
+
+  def test_engagement_locks_cluster_speed_with_vego_fallback(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 2_000_000_000
+    sm = _make_sm(model=_make_model(0.0), model_ns=t)
+    cs_zero_cluster = _make_cs(speed_cluster_ms=0.0, speed_ms=0.0, v_ego=24.0)
+    self.assertEqual(ctrl.update(cs_zero_cluster, _make_cc(), sm, t), SEND_BUTTON_NONE)
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, 24.0)
+
+    # Disengage resets, re-engage locks cluster speed when available
+    self.assertEqual(ctrl.update(_make_cs(enabled=False), _make_cc(enabled=False), sm, t + DT_CTRL_NS), SEND_BUTTON_NONE)
+    self.assertIsNone(ctrl.driver_set_speed_ms)
+    cs_cluster = _make_cs(speed_cluster_ms=28.0, v_ego=25.0)
+    self.assertEqual(ctrl.update(cs_cluster, _make_cc(), sm, t + 2 * DT_CTRL_NS), SEND_BUTTON_NONE)
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, 28.0)
+
+  def test_straight_road_noise_never_taps_buttons(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cs = _make_cs(speed_cluster_ms=100.0 * KPH_TO_MS, v_ego=100.0 * KPH_TO_MS)
+    # Gentle curvature whose envelope is within 1.5 kph of 100 kph
+    for i in range(100):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      sm = _make_sm(model=_make_model(0.0008, speed_ms=100.0 * KPH_TO_MS), model_ns=model_ns)
+      self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=True), SEND_BUTTON_NONE)
+
+  def test_curve_decel_then_restore_exact_driver_speed_metric_and_imperial(self):
+    for is_metric, set_val, conv in ((True, 100.0, KPH_TO_MS), (False, 65.0, MPH_TO_MS)):
+      with self.subTest(is_metric=is_metric):
+        ctrl = CuswCurveCruise(enabled=True)
+        t = 5_000_000_000
+        cluster = set_val
+        cc = _make_cc()
+        saw_decel = False
+        saw_accel = False
+        decel_delay_frames = None
+        accel_delay_frames = None
+        decel_armed_at = None
+        accel_armed_at = None
+
+        # Phase 1: tight curve ahead (0.015 rad/m)
+        for i in range(250):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          cs = _make_cs(speed_cluster_ms=cluster * conv, v_ego=cluster * conv)
+          sm = _make_sm(model=_make_model(0.015, speed_ms=cluster * conv, distance_m=30.0), model_ns=model_ns)
+          cmd = ctrl.update(cs, cc, sm, now, is_metric=is_metric)
+          if ctrl.state == "preActive" and decel_armed_at is None:
+            decel_armed_at = i
+          if cmd == SEND_BUTTON_DECREASE:
+            if not saw_decel:
+              decel_delay_frames = i - decel_armed_at
+            saw_decel = True
+            # Simulate cluster stepping down once per 6 frames (60ms, matching carcontroller)
+            if i % 6 == 0:
+              cluster = max(cluster - 1.0, 1.0)
+          self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+          self.assertLessEqual(cluster, set_val)
+
+        self.assertTrue(saw_decel)
+        self.assertEqual(decel_delay_frames, int(round(DECREASE_INACTIVE_TIMER / DT_CTRL)))
+        low_cluster = cluster
+        self.assertLess(low_cluster, set_val - 5.0)
+        self.assertGreaterEqual(low_cluster * conv, MIN_SPEED)
+
+        # Phase 2: straight road after curve -> restores cleanly back to exact driver set speed
+        t2 = t + 250 * DT_CTRL_NS
+        for i in range(400):
+          now = t2 + i * DT_CTRL_NS
+          model_ns = t2 + (i // 5) * DT_MDL_NS
+          cs = _make_cs(speed_cluster_ms=cluster * conv, v_ego=cluster * conv)
+          sm = _make_sm(model=_make_model(0.0, speed_ms=cluster * conv, distance_m=40.0), model_ns=model_ns)
+          cmd = ctrl.update(cs, cc, sm, now, is_metric=is_metric)
+          if ctrl.state == "preActive" and accel_armed_at is None and cmd == SEND_BUTTON_NONE:
+            accel_armed_at = i
+          if cmd == SEND_BUTTON_INCREASE:
+            if not saw_accel:
+              accel_delay_frames = i - accel_armed_at
+            saw_accel = True
+            if i % 6 == 0:
+              cluster += 1.0
+          self.assertLessEqual(cluster, set_val)
+
+        self.assertTrue(saw_accel)
+        self.assertEqual(accel_delay_frames, int(round(INCREASE_INACTIVE_TIMER / DT_CTRL)))
+        self.assertEqual(round(cluster), round(set_val))
+        # Confirm it holds silently at driver_set_speed without hunting
+        self.assertEqual(ctrl.state, "holding")
+
+  def test_never_below_min_speed_and_never_above_low_driver_set_speed(self):
+    # Extreme hairpin from 60 mph: never drops below MIN_SPEED (25 mph)
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cluster_mph = 60.0
+    cc = _make_cc()
+    for i in range(1200):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS)
+      sm = _make_sm(model=_make_model(0.1, speed_ms=max(cluster_mph * MPH_TO_MS, 5.0), distance_m=10.0), model_ns=model_ns)
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=False)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_mph -= 1.0
+      self.assertGreaterEqual(cluster_mph, 25.0)
+      self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+    self.assertEqual(cluster_mph, 25.0)
+
+    # Low driver set speed below MIN_SPEED (20 mph): never accelerates to 25 mph and never decelerates
+    ctrl.reset()
+    cluster_mph = 20.0
+    for i in range(100):
+      now = t + (1200 + i) * DT_CTRL_NS
+      model_ns = t + ((1200 + i) // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS)
+      sm = _make_sm(model=_make_model(0.05, speed_ms=cluster_mph * MPH_TO_MS, distance_m=10.0), model_ns=model_ns)
+      self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=False), SEND_BUTTON_NONE)
+
+  def test_manual_button_press_syncs_and_pauses_without_fighting_driver(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cluster_mph = 65.0
+
+    # Slow down slightly for a curve first
+    for i in range(60):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS)
+      sm = _make_sm(model=_make_model(0.015, speed_ms=cluster_mph * MPH_TO_MS, distance_m=30.0), model_ns=model_ns)
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=False)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_mph -= 1.0
+    self.assertLess(cluster_mph, 65.0)
+
+    # Driver taps decelCruise (capnp raw=4) -> immediately pauses and tracks new cluster speed
+    t_press = t + 60 * DT_CTRL_NS
+    new_cluster_mph = cluster_mph - 5.0
+    press_event = SimpleNamespace(type=_FakeEnum(4), pressed=True)
+    cs_press = _make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS, button_events=[press_event])
+    sm = _make_sm(model=_make_model(0.0, speed_ms=cluster_mph * MPH_TO_MS), model_ns=t_press)
+    self.assertEqual(ctrl.update(cs_press, cc, sm, t_press, is_metric=False), SEND_BUTTON_NONE)
+
+    # Release at +0.08s; cluster catches up to -5 mph at +0.15s during 0.6s cooldown
+    t_rel = t_press + 80_000_000
+    rel_event = SimpleNamespace(type=_FakeEnum(4), pressed=False)
+    for k in range(1, 68):
+      now = t_press + k * DT_CTRL_NS
+      events = [rel_event] if now == t_rel else []
+      shown_mph = new_cluster_mph if now >= t_press + 150_000_000 else cluster_mph
+      cs = _make_cs(speed_cluster_ms=shown_mph * MPH_TO_MS, v_ego=shown_mph * MPH_TO_MS, button_events=events)
+      sm = _make_sm(model=_make_model(0.0, speed_ms=shown_mph * MPH_TO_MS), model_ns=now)
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=False)
+      self.assertEqual(cmd, SEND_BUTTON_NONE)
+
+    # After cooldown expires (t_rel + 0.6s), driver's new speed is locked and Redneck does NOT accel back to 65
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, new_cluster_mph * MPH_TO_MS)
+    for k in range(68, 120):
+      now = t_press + k * DT_CTRL_NS
+      cs = _make_cs(speed_cluster_ms=new_cluster_mph * MPH_TO_MS, v_ego=new_cluster_mph * MPH_TO_MS)
+      sm = _make_sm(model=_make_model(0.0, speed_ms=new_cluster_mph * MPH_TO_MS), model_ns=now)
+      self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=False), SEND_BUTTON_NONE)
+
+  def test_manual_button_hold_and_missed_release_recovery(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    sm = _make_sm(model=_make_model(0.015, speed_ms=29.0, distance_m=30.0), model_ns=t)
+    ctrl.update(_make_cs(), cc, sm, t, is_metric=False)
+
+    # Hold accelCruise (str) for 1.5s: stays paused during hold and 0.6s post-release
+    press = SimpleNamespace(type="accelCruise", pressed=True)
+    rel = SimpleNamespace(type="accelCruise", pressed=False)
+    ctrl.update(_make_cs(button_events=[press]), cc, sm, t + DT_CTRL_NS, is_metric=False)
+    self.assertEqual(
+      ctrl.update(_make_cs(speed_cluster_ms=70.0 * MPH_TO_MS, v_ego=70.0 * MPH_TO_MS), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=t + 1_500_000_000), t + 1_500_000_000),
+      SEND_BUTTON_NONE,
+    )
+    self.assertAlmostEqual(ctrl.driver_set_speed_ms, 70.0 * MPH_TO_MS)
+    t_rel = t + 1_510_000_000
+    ctrl.update(_make_cs(speed_cluster_ms=70.0 * MPH_TO_MS, v_ego=70.0 * MPH_TO_MS, button_events=[rel]), cc, _make_sm(model=_make_model(0.0), model_ns=t_rel), t_rel)
+    self.assertEqual(
+      ctrl.update(_make_cs(speed_cluster_ms=70.0 * MPH_TO_MS, v_ego=70.0 * MPH_TO_MS), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=t_rel + MANUAL_BUTTON_INACTIVE_NS - DT_CTRL_NS), t_rel + MANUAL_BUTTON_INACTIVE_NS - DT_CTRL_NS),
+      SEND_BUTTON_NONE,
+    )
+
+    # Missed release edge on setCruise auto-expires after MANUAL_BUTTON_HOLD_MAX_NS
+    t_stuck = t_rel + 1_000_000_000
+    ctrl.update(_make_cs(button_events=[SimpleNamespace(type="setCruise", pressed=True)]), cc, _make_sm(model=_make_model(0.0), model_ns=t_stuck), t_stuck)
+    t_after = t_stuck + MANUAL_BUTTON_HOLD_MAX_NS + DT_CTRL_NS
+    for i in range(25):
+      now = t_after + i * DT_CTRL_NS
+      model_ns = t_after + (i // 5) * DT_MDL_NS
+      cmd = ctrl.update(_make_cs(), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=model_ns), now)
+    self.assertEqual(cmd, SEND_BUTTON_DECREASE)
+
+  def test_pause_conditions_immediately_output_zero(self):
+    cases = [
+      ("disengaged_cc", {}, {"enabled": False}),
+      ("disengaged_cs", {"enabled": False}, {}),
+      ("gas_pressed", {"gas_pressed": True}, {}),
+      ("brake_pressed", {"brake_pressed": True}, {}),
+      ("can_invalid", {"can_valid": False}, {}),
+      ("can_timeout", {"can_timeout": True}, {}),
+      ("acc_faulted", {"acc_faulted": True}, {}),
+      ("standstill", {"standstill": True}, {}),
+      ("cc_override", {}, {"override": True}),
+      ("cc_cancel", {}, {"cancel": True}),
+      ("cc_resume", {}, {"resume": True}),
+    ]
+    for label, cs_kw, cc_kw in cases:
+      with self.subTest(case=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        t = 1_000_000_000
+        # Prime into active decreasing state
+        for i in range(30):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          cmd = ctrl.update(_make_cs(), _make_cc(), _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=model_ns), now)
+        self.assertEqual(cmd, SEND_BUTTON_DECREASE)
+
+        # Trigger pause condition -> immediate 0
+        now = t + 30 * DT_CTRL_NS
+        self.assertEqual(
+          ctrl.update(_make_cs(**cs_kw), _make_cc(**cc_kw), _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=now), now),
+          SEND_BUTTON_NONE,
+        )
+        self.assertEqual(ctrl.state, "inactive")
+
+  def test_stale_or_invalid_model_falls_back_to_driver_set_speed(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    # Stale model (> 500ms old) never invents slowdowns
+    for i in range(40):
+      now = t + i * DT_CTRL_NS
+      sm = _make_sm(model=_make_model(0.05, distance_m=10.0), model_ns=t - MODEL_MAX_AGE_NS - 1)
+      self.assertEqual(ctrl.update(_make_cs(), cc, sm, now), SEND_BUTTON_NONE)
+
+    # Unseen / invalid / malformed model also falls back cleanly
+    for sm_bad in (
+      _make_sm(model=_make_model(0.05, distance_m=10.0), model_ns=t + 500_000_000, seen=False),
+      _make_sm(model=_make_model(0.05, distance_m=10.0), model_ns=t + 500_000_000, valid=False),
+      _make_sm(model=SimpleNamespace(), model_ns=t + 500_000_000),
+      _make_sm(model=_make_model(math.nan, distance_m=10.0), model_ns=t + 500_000_000),
+    ):
+      now = t + 500_000_000
+      self.assertEqual(ctrl.update(_make_cs(), cc, sm_bad, now), SEND_BUTTON_NONE)
+
+    # While slowed in a curve, a sudden model gap (> 0.2s) resets filter cleanly and >0.5s recovers upward
+    cluster_mph = 65.0
+    t2 = t + 1_000_000_000
+    for i in range(60):
+      now = t2 + i * DT_CTRL_NS
+      model_ns = t2 + (i // 5) * DT_MDL_NS
+      cmd = ctrl.update(_make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=model_ns), now)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_mph -= 1.0
+    self.assertLess(cluster_mph, 65.0)
+
+    # Model goes stale -> smoothly sends INCREASE back toward 65 mph
+    t_stale = t2 + 60 * DT_CTRL_NS
+    last_good_ns = t2 + 59 // 5 * DT_MDL_NS
+    saw_restore = False
+    for i in range(40):
+      now = t_stale + 600_000_000 + i * DT_CTRL_NS
+      cmd = ctrl.update(_make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS), cc, _make_sm(model=_make_model(0.015, distance_m=30.0), model_ns=last_good_ns), now)
+      if cmd == SEND_BUTTON_INCREASE:
+        saw_restore = True
+    self.assertTrue(saw_restore)
+
+  def test_model_timestamp_gap_above_max_step_resets_without_error(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cs = _make_cs()
+    self.assertEqual(ctrl.update(cs, cc, _make_sm(model=_make_model(0.01), model_ns=t), t), SEND_BUTTON_NONE)
+    # 0.35s gap (> MAX_STEP_SECONDS=0.2s, still <= MODEL_MAX_AGE_NS=0.5s)
+    t_gap = t + 350_000_000
+    self.assertEqual(ctrl.update(cs, cc, _make_sm(model=_make_model(0.01), model_ns=t_gap), t_gap), SEND_BUTTON_NONE)
+    # Backwards model timestamp also resets safely
+    t_back = t_gap + 10_000_000
+    self.assertEqual(ctrl.update(cs, cc, _make_sm(model=_make_model(0.01), model_ns=t_gap - 50_000_000), t_back), SEND_BUTTON_NONE)
+
+  def test_same_model_timestamp_does_not_double_step_filter(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cs = _make_cs(speed_cluster_ms=65.0 * MPH_TO_MS, v_ego=65.0 * MPH_TO_MS)
+    cc = _make_cc()
+    sm = _make_sm(model=_make_model(0.015, speed_ms=29.0, distance_m=30.0), model_ns=t)
+    ctrl.update(cs, cc, sm, t)
+    first_target = ctrl._target_ms
+    for i in range(1, 5):
+      ctrl.update(cs, cc, sm, t + i * DT_CTRL_NS)
+      self.assertEqual(ctrl._target_ms, first_target)
+
+  def test_speed_cluster_hysteresis_boundary_metric_and_imperial(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    # 1.4 kph diff in metric: stays holding
+    ctrl.driver_set_speed_ms = 100.0 * KPH_TO_MS
+    desired, _, _ = ctrl._desired_state(98.6 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    self.assertEqual(desired, "holding")
+    # 1.6 kph diff in metric: starts decreasing
+    desired, _, _ = ctrl._desired_state(98.4 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    self.assertEqual(desired, "decreasing")
+    # While already decreasing, continues down to integer match (99 vs 100)
+    ctrl.state = "decreasing"
+    desired, _, _ = ctrl._desired_state(99.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    self.assertEqual(desired, "decreasing")
+    desired, _, _ = ctrl._desired_state(99.0 * KPH_TO_MS, 99.0 * KPH_TO_MS, 100.0 * KPH_TO_MS, True)
+    self.assertEqual(desired, "holding")
+
+    # Never commands increase above driver_set_speed_ms
+    ctrl.state = "increasing"
+    desired, _, _ = ctrl._desired_state(66.0 * MPH_TO_MS, 65.0 * MPH_TO_MS, 65.0 * MPH_TO_MS, False)
+    self.assertEqual(desired, "holding")
+    self.assertEqual(round(65.0 * MPH_TO_MS * MS_TO_MPH), 65)
+    self.assertEqual(round(100.0 * KPH_TO_MS * MS_TO_KPH), 100)
+
+
+if __name__ == "__main__":
+  unittest.main()
