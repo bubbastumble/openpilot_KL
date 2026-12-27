@@ -90,6 +90,12 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
         tx = tx && steer_req && unwinding &&
              (safety_get_ts_elapsed(now, chrysler_cusw_last_tx_ts) <= 50000U) &&
              (safety_get_ts_elapsed(now, chrysler_cusw_last_allowed_ts) <= 1000000U);
+        if (tx) {
+          // Keep torque history synced with the accepted unwind step so mid-ramp re-engagement
+          // resumes rate checks from the actual transmitted torque.
+          desired_torque_last = desired_torque;
+          rt_torque_last = desired_torque;
+        }
       }
     }
     chrysler_cusw_torque_last = tx ? desired_torque : 0;
@@ -98,10 +104,14 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
 
   if (msg->addr == 0x2FAU) {
     // Signal: CRUISE_BUTTONS.ACC_Cancel
+    // Signal: CRUISE_BUTTONS.ACC_Accel
+    // Signal: CRUISE_BUTTONS.ACC_Decel
     // Signal: CRUISE_BUTTONS.ACC_Resume
     const bool is_cancel = GET_BIT(msg, 0U);
+    const bool is_accel = GET_BIT(msg, 2U);
+    const bool is_decel = GET_BIT(msg, 3U);
     const bool is_resume = GET_BIT(msg, 4U);
-    const bool allowed = is_cancel || (is_resume && controls_allowed);
+    const bool allowed = is_cancel || ((is_resume || is_accel || is_decel) && controls_allowed);
     if (!allowed) {
       tx = false;
     }

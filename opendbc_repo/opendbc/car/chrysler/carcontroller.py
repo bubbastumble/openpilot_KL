@@ -21,6 +21,7 @@ class CarController(CarControllerBase):
     self.hud_count = 0
     self.last_lkas_falling_edge = 0
     self.lkas_control_bit_prev = False
+    self.lkas_control_bit_cmd_prev = False
     self.last_button_frame = 0
     self.pacifica_eco = PacificaHybridEcoPacer(pacifica_hybrid_eco_mph(CP))
     self.jeep_hold_replay = "REPLAY" in os.environ
@@ -39,6 +40,10 @@ class CarController(CarControllerBase):
     can_sends = []
 
     lkas_active = CC.latActive and self.lkas_control_bit_prev
+    if self.CP.carFingerprint in CUSW_CARS:
+      # CUSW disengages controls_allowed immediately on ACC off or brake press;
+      # match it here to avoid a 1-frame pipeline delay before starting ramp-down.
+      lkas_active = lkas_active and CS.out.cruiseState.enabled and not CS.out.brakePressed
 
     # cruise buttons
     das_bus = 2 if self.CP.carFingerprint in RAM_CARS else 0
@@ -143,6 +148,9 @@ class CarController(CarControllerBase):
             lkas_control_bit_cmd = True
         else:
           apply_torque = 0
+      if not lkas_control_bit_cmd and self.lkas_control_bit_cmd_prev:
+        self.last_lkas_falling_edge = self.frame
+      self.lkas_control_bit_cmd_prev = lkas_control_bit_cmd
       self.apply_torque_last = apply_torque
 
       can_sends.append(chryslercan.create_lkas_command(self.packer, self.CP, int(apply_torque), lkas_control_bit_cmd))

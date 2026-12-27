@@ -23,12 +23,14 @@ class TestCherokeeCusw(unittest.TestCase):
       ci.update([])
       ci.CC.frame = 202
       ci.CS.out.vEgo = 23.
+      ci.CS.out.cruiseState.enabled = True
       command = structs.CarControl(latActive=True)
       command.actuators.torque = direction
       for tick in range(136):
         if tick == 70:
           native.set_controls_allowed(False)
           command.latActive = False
+          ci.CS.out.cruiseState.enabled = False
           ci.CS.out.vEgo = 10.
         previous = ci.CC.apply_torque_last
         ci.CS.out.steeringTorqueEps = previous
