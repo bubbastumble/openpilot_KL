@@ -520,6 +520,26 @@ class Car(VehicleKeepalive):
     self.slc_control_enabled = self.slc_replay and self.slc_configuration[1].enabled
     self.slc_match_on_engage = self.slc_transport_available and self.read_slc_match_on_engage()
     self.slc_source_floor_ns = 0
+    self.cusw_curve_cruise = None
+    if self.CP.carFingerprint == "JEEP_CHEROKEE_5TH_GEN":
+      if 'modelV2' not in subscribed_services:
+        prev_ignore_alive = list(self.sm.ignore_alive)
+        prev_ignore_valid = list(self.sm.ignore_valid)
+        prev_ignore_avg_freq = list(self.sm.ignore_average_freq)
+        subscribed_services.append('modelV2')
+        self.sm = messaging.SubMaster(subscribed_services,
+                                      ignore_alive=prev_ignore_alive,
+                                      ignore_valid=prev_ignore_valid,
+                                      ignore_avg_freq=prev_ignore_avg_freq)
+      for ignored in (self.sm.ignore_alive, self.sm.ignore_valid, self.sm.ignore_average_freq):
+        if isinstance(ignored, set):
+          ignored.add('modelV2')
+        elif 'modelV2' not in ignored:
+          ignored.append('modelV2')
+      from openpilot.starpilot.car.cusw_curve_cruise import CURVE_SPEED_PARAM, CuswCurveCruise
+      self.cusw_curve_cruise = CuswCurveCruise(enabled=self.params.get_bool(CURVE_SPEED_PARAM))
+      if hasattr(self.CI, 'CS'):
+        self.CI.CS.redneck_send_button = 0
     self.volvo_plan = None
     if self.CP.carFingerprint == 'VOLVO_V40' and self.CP.openpilotLongitudinalControl:
       from openpilot.selfdrive.controls.lib.volvo_stop_braking import V40PlanInput
@@ -1904,6 +1924,9 @@ class Car(VehicleKeepalive):
         self.CI.CC.hud_lead_distance_m = self._vw_lead_distance(CC, now_nanos)
       if getattr(self, 'volvo_plan', None) is not None:
         self.CI.CC.c1_plan = self.volvo_plan.update(time.monotonic_ns(), CS.vEgo, CC.actuators.accel)
+      cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+      if cusw_curve is not None:
+        self.CI.CS.redneck_send_button = cusw_curve.update(CS, CC, self.sm, now_nanos, is_metric=self.is_metric)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       stock_slc = getattr(self, 'stock_slc', None)
       if stock_slc is not None:
@@ -1927,6 +1950,12 @@ class Car(VehicleKeepalive):
           self._clear_learning_evidence()
 
       self.CC_prev = CC
+    else:
+      cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+      if cusw_curve is not None:
+        cusw_curve.reset()
+        if hasattr(self.CI, 'CS'):
+          self.CI.CS.redneck_send_button = 0
 
   def step(self):
     if self.CP.brand == 'ford' and self.aol_card_intent is not None:
@@ -2039,6 +2068,9 @@ class Car(VehicleKeepalive):
         if getattr(self, 'slc_transport_available', False):
           self.slc_match_on_engage = self.read_slc_match_on_engage()
         self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
+        cusw_curve = getattr(self, 'cusw_curve_cruise', None)
+        if cusw_curve is not None:
+          cusw_curve.set_enabled(self.params.get_bool("CurveSpeedController"))
         tesla_set_speed_card.refresh(self)
         for name in ('bluepilot_inputs', 'hands_free_cluster_input'):
           source = getattr(self.CI.CC, name, None)
