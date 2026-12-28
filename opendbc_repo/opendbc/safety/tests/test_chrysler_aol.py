@@ -52,6 +52,8 @@ class TestChryslerAolSafety(unittest.TestCase):
       'Transmission_Status': {'Gear_State': gear},
       'SPEED_1': {'SPEED_LEFT': 20.0, 'SPEED_RIGHT': 20.0},
       'BRAKE_1': {'VEHICLE_SPEED': 20.0},
+      'WHEEL_SPEEDS_FRONT': {'WHEEL_SPEED_FL': 20.0, 'WHEEL_SPEED_FR': 20.0},
+      'WHEEL_SPEEDS_REAR': {'WHEEL_SPEED_RL': 20.0, 'WHEEL_SPEED_RR': 20.0},
       'ESP_8': {'Vehicle_Speed': 14.75 * 3.6},
       'CRUISE_BUTTONS': {'ACC_Cancel': int(cancel)},
     }
