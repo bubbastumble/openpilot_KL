@@ -49,7 +49,7 @@ class TestChryslerAol(unittest.TestCase):
           for eps in (b'68310000', b'68410000'):
             for bypass, bsm in ((False, False), (True, False), (False, True), (True, True)):
               cp = cp_for(candidate, alpha=alpha, release=release, bypass=bypass, bsm=bsm, eps=eps)
-              expected = candidate in CHRYSLER_AOL_CARS
+              expected = candidate in CHRYSLER_AOL_CARS and not (release and candidate == CAR.JEEP_CHEROKEE_5TH_GEN)
               with self.subTest(candidate=candidate, alpha=alpha, release=release, eps=eps, bypass=bypass, bsm=bsm):
                 self.assertEqual(qualified(cp, marked_only=True), expected)
                 self.assertEqual(native_bootstrap_supported(cp), expected)
@@ -125,7 +125,7 @@ class TestChryslerAol(unittest.TestCase):
     self.assertFalse(intent.allowed_latch)
 
   def test_real_parser_main_cancel_and_no_new_chrysler_lkas_activation(self):
-    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN):
+    for candidate in (CAR.CHRYSLER_PACIFICA_2018, CAR.RAM_1500_5TH_GEN, CAR.JEEP_CHEROKEE_5TH_GEN):
       cp = cp_for(candidate, stacks=3 if candidate == CAR.RAM_1500_5TH_GEN else 0)
       ci = CarInterface(cp)
       ci.update([])

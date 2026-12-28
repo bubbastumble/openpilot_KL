@@ -204,6 +204,11 @@ class CarState(CarStateBase):
     self.prev_dist_dec_button = dist_dec_button
     self.prev_dist_inc_button = dist_inc_button
 
+    if aol_qualified(self.CP, marked_only=True):
+      main_button = bool(cp.vl["CRUISE_BUTTONS"]["Cruise_OnOff"] or cp.vl["CRUISE_BUTTONS"]["ACC_OnOff"])
+      button_events.extend(create_button_events(main_button, self.aol_buttons[ButtonType.mainCruise], {1: ButtonType.mainCruise}))
+      self.aol_buttons[ButtonType.mainCruise] = main_button
+
     ret.buttonEvents = button_events
 
     return ret

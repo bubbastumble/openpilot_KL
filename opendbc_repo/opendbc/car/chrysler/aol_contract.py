@@ -9,10 +9,11 @@ CHRYSLER_AOL_CLASSIC = frozenset((
   CAR.CHRYSLER_PACIFICA_2018, CAR.CHRYSLER_PACIFICA_2020, CAR.DODGE_DURANGO,
   CAR.JEEP_GRAND_CHEROKEE, CAR.JEEP_GRAND_CHEROKEE_2019,
 ))
-CHRYSLER_AOL_CARS = CHRYSLER_AOL_CLASSIC | {CAR.RAM_1500_5TH_GEN}
+CHRYSLER_AOL_CARS = CHRYSLER_AOL_CLASSIC | {CAR.RAM_1500_5TH_GEN, CAR.JEEP_CHEROKEE_5TH_GEN}
 
 
 _BASE_FLAGS = ChryslerFlags.HIGHER_MIN_STEERING_SPEED | ChryslerFlags.HAS_BSM | ChryslerFlags.STEERING_SPEED_BYPASS
+_CUSW_FLAGS = ChryslerFlags.HAS_BSM
 _JEEP_FLAGS = _BASE_FLAGS | ChryslerFlags.JEEP_BRAKE_HOLD_AVAILABLE
 _PACIFICA_HYBRID_FLAGS = int(_BASE_FLAGS) | PACIFICA_HYBRID_ECO_FLAG_MASK
 
@@ -25,24 +26,27 @@ def qualified(cp, *, marked_only=False):
       len(cp.safetyConfigs) != 1 or
       cp.alternativeExperience not in ((CHRYSLER_AOL_EXPERIENCE,) if marked_only else (0, CHRYSLER_AOL_EXPERIENCE))):
     return False
+  cusw = cp.carFingerprint == CAR.JEEP_CHEROKEE_5TH_GEN
   jeep = cp.carFingerprint in (CAR.JEEP_GRAND_CHEROKEE, CAR.JEEP_GRAND_CHEROKEE_2019)
   pacifica_hybrid = cp.carFingerprint in PACIFICA_HYBRID_ECO_CARS
-  flags = _JEEP_FLAGS if jeep else _PACIFICA_HYBRID_FLAGS if pacifica_hybrid else _BASE_FLAGS
+  flags = _CUSW_FLAGS if cusw else _JEEP_FLAGS if jeep else _PACIFICA_HYBRID_FLAGS if pacifica_hybrid else _BASE_FLAGS
+  expected_model = structs.CarParams.SafetyModel.chryslerCusw if cusw else structs.CarParams.SafetyModel.chrysler
   expected = (1 if cp.carFingerprint == CAR.RAM_1500_5TH_GEN else
               8 if cp.carFingerprint == CAR.CHRYSLER_PACIFICA_2019_HYBRID and cp.alternativeExperience == 32 else 0)
   allowed_params = ((0, 4) if jeep else
                     (expected, expected | int(ChryslerSafetyFlags.PACIFICA_HYBRID_ECO)) if pacifica_hybrid else (expected,))
   return bool(not int(cp.flags) & ~int(flags) and
-              cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.chrysler and
+              cp.safetyConfigs[0].safetyModel == expected_model and
               int(cp.safetyConfigs[0].safetyParam) in allowed_params and
-              cp.lateralTuning.which() in (('torque',) if cp.carFingerprint == CAR.RAM_1500_5TH_GEN else ('pid', 'torque')))
+              cp.lateralTuning.which() in (('torque',) if (cp.carFingerprint == CAR.RAM_1500_5TH_GEN or cusw) else ('pid', 'torque')))
 
 
 def temporary_restriction(cp, state):
   gears = structs.CarState.GearShifter
+  forward_gears = (gears.drive, gears.low, gears.sport) if cp.carFingerprint == CAR.JEEP_CHEROKEE_5TH_GEN else (gears.drive, gears.low)
   return bool(qualified(cp, marked_only=True) and state is not None and
               state.canValid and not state.canTimeout and not state.steerFaultPermanent and
-              (state.gearShifter not in (gears.drive, gears.low) or state.steerFaultTemporary or
+              (state.gearShifter not in forward_gears or state.steerFaultTemporary or
                state.standstill or state.vEgo < cp.minSteerSpeed))
 
 

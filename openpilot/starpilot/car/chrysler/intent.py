@@ -14,6 +14,9 @@ class ChryslerCardIntent(AolCardIntent):
     super().__init__(settings, explicit_latch=True, preserve_unassigned_cancel=True,
                      lkas_button_supported=lkas_button_supported(cp))
     self._requires_set = cp.carFingerprint == CAR.CHRYSLER_PACIFICA_2019_HYBRID
+    self._forward_gears = ((structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low, structs.CarState.GearShifter.sport)
+                           if cp.carFingerprint == CAR.JEEP_CHEROKEE_5TH_GEN
+                           else (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low))
     self._set_seen = False
     self._main_cycle_required = False
     self._healthy_seen = False
@@ -55,7 +58,7 @@ class ChryslerCardIntent(AolCardIntent):
       and CS.cruiseState.available
       and not CS.steerFaultPermanent
       and not CS.accFaulted
-      and CS.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low)
+      and CS.gearShifter in self._forward_gears
     )
     if not CS.cruiseState.available or CS.steerFaultPermanent or kwargs.get('fault_active'):
       self._set_seen = False

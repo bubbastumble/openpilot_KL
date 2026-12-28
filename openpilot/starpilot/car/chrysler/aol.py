@@ -19,11 +19,14 @@ def policy_for(cp):
 
 
 def native_profile_supported(model, param):
-  return model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 4, 8, 16, 24)
+  return ((model == int(structs.CarParams.SafetyModel.chrysler) and param in (0, 1, 4, 8, 16, 24)) or
+          (model == int(structs.CarParams.SafetyModel.chryslerCusw) and param == 0))
 
 
 def native_accepts_cp(cp, model, param):
-  return qualified(cp, marked_only=True) and native_profile_supported(model, param)
+  return (qualified(cp, marked_only=True) and
+          model == int(cp.safetyConfigs[0].safetyModel.raw) and
+          native_profile_supported(model, param))
 
 
 def ordinary_axis_request_allowed(cp, state):
@@ -95,7 +98,9 @@ def cold_calibration_intent_current(feedback, sm, cp, cs, axis, native, now_ns, 
         (axis.intentProducerSessionId, axis.intentIntegrityEpoch) != feedback.signature[14:16] or
       not cs.cruiseState.available or cs.cruiseState.enabled or cs.accFaulted or cs.doorOpen or
       cs.seatbeltUnlatched or cs.steeringDisengage or cs.gearShifter not in
-        (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low) or
+        ((structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low, structs.CarState.GearShifter.sport)
+         if cp.carFingerprint == CAR.JEEP_CHEROKEE_5TH_GEN
+         else (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.low)) or
       native is None or not native.pandaInventory or
       native.requestedLongitudinal or native.longitudinalAllowed or
       axis.desiredLongitudinal or axis.longitudinalActive):

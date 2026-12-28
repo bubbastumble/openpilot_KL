@@ -42,7 +42,7 @@ class CarController(CarControllerBase):
     can_sends = []
 
     lkas_active = CC.latActive and self.lkas_control_bit_prev
-    if self.CP.carFingerprint in CUSW_CARS:
+    if self.CP.carFingerprint in CUSW_CARS and not aol_qualified(self.CP, marked_only=True):
       # CUSW disengages controls_allowed immediately on ACC off or brake press;
       # match it here to avoid a 1-frame pipeline delay before starting ramp-down.
       lkas_active = lkas_active and CS.out.cruiseState.enabled and not CS.out.brakePressed
