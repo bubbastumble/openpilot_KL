@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-from opendbc.car import get_safety_config, structs
+from opendbc.car import Bus, get_safety_config, structs
 from opendbc.car.chrysler.carcontroller import CarController
 from opendbc.car.chrysler.carstate import CarState
 from opendbc.car.chrysler.radar_interface import RadarInterface
-from opendbc.car.chrysler.values import CAR, CUSW_CARS, RAM_HD, RAM_DT, RAM_CARS, ChryslerFlags, ChryslerSafetyFlags
+from opendbc.car.chrysler.values import CAR, CUSW_CARS, DBC, RAM_HD, RAM_DT, RAM_CARS, ChryslerFlags, ChryslerSafetyFlags
 from opendbc.car.interfaces import CarInterfaceBase
 
 
@@ -21,8 +21,11 @@ class CarInterface(CarInterfaceBase):
     # Both safety hooks require ALLOW_DEBUG on Panda.
     ret.dashcamOnly = is_release and candidate in (RAM_HD | CUSW_CARS)
 
-    # radar parsing needs some work, see https://github.com/commaai/openpilot/issues/26842
-    ret.radarUnavailable = True # Bus.radar not in DBC[candidate][Bus.radar]
+    if candidate in CUSW_CARS:
+      ret.radarUnavailable = Bus.radar not in DBC[candidate]
+    else:
+      # radar parsing needs some work, see https://github.com/commaai/openpilot/issues/26842
+      ret.radarUnavailable = True  # Bus.radar not in DBC[candidate][Bus.radar]
     ret.steerActuatorDelay = 0.1
     ret.steerLimitTimer = 0.4
 

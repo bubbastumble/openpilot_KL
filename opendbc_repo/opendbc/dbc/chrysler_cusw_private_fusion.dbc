@@ -1,0 +1,152 @@
+VERSION ""
+
+
+NS_ :
+    NS_DESC_
+    CM_
+    BA_DEF_
+    BA_
+    VAL_
+    CAT_DEF_
+    CAT_
+    FILTER
+    BA_DEF_DEF_
+    EV_DATA_
+    ENVVAR_DATA_
+    SGTYPE_
+    SGTYPE_VAL_
+    BA_DEF_SGTYPE_
+    BA_SGTYPE_
+    SIG_TYPE_REF_
+    VAL_TABLE_
+    SIG_GROUP_
+    SIG_VALTYPE_
+    SIGTYPE_VALTYPE_
+    BO_TX_BU_
+    BA_DEF_REL_
+    BA_REL_
+    BA_DEF_DEF_REL_
+    BU_SG_REL_
+    BU_EV_REL_
+    BU_BO_REL_
+    SG_MUL_VAL_
+
+BS_:
+
+BU_: XXX
+
+
+BO_ 706 c_1: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 708 c_2: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 710 c_3: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 712 c_4: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 714 c_5: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 716 c_6: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 718 c_7: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 720 c_8: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 722 c_9: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 724 c_10: 8 XXX
+ SG_ AZIMUTH_ANGLE : 18|11@0+ (0.025,-25.6) [-25.6|25.575] "deg" XXX
+ SG_ LONG_DIST : 35|12@0+ (0.0625,0) [0|255.9375] "m" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 674 d_1: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 676 d_2: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 678 d_3: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 680 d_4: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 682 d_5: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 684 d_6: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 686 d_7: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 688 d_8: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 690 d_9: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+BO_ 692 d_10: 8 XXX
+ SG_ REL_SPEED : 17|10@0+ (0.25,-128.0) [-128|127.75] "m/s" XXX
+ SG_ COUNTER : 55|4@0+ (1,0) [0|15] "" XXX
+ SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
+
+
+CM_ SG_ 706 AZIMUTH_ANGLE "positive is to the right, negative is to the left (center raw 1024 = 0 deg)";
+CM_ SG_ 706 LONG_DIST "12-bit range from front radar at 1/16 m/LSB (0 = empty track)";
+CM_ SG_ 674 REL_SPEED "relative speed at 0.25 m/s/LSB, offset -128.0 (center raw 512 = 0 m/s)";

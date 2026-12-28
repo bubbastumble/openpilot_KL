@@ -155,13 +155,14 @@ BO_ 510 ACCEL_GAS: 5 XXX
 BO_ 490 DASHBOARD: 4 XXX
  SG_ ACC_SPEED_CONFIG_KPH : 7|8@0+ (0.1625,0) [0|1] "m/s" XXX
 
-BO_ 1006 ACC_HUD: 7 XXX
- SG_ ACC_STATE : 7|3@0+ (1,0) [0|15] "" XXX
+BO_ 1006 ACC_HUD: 8 XXX
+ SG_ ACC_STATE : 7|4@0+ (1,0) [0|15] "" XXX
  SG_ ACC_SET_SPEED_KMH : 14|8@0+ (1,0) [0|255] "km/h" XXX
  SG_ DISTANCE_SETTING : 33|2@0+ (1,0) [0|3] "" XXX
  SG_ DISTANCE_TO_LEAD : 47|8@0+ (1,0) [0|255] "" XXX
 
 BO_ 748 ACC_CONTROL: 8 XXX
+ SG_ BRAKE_PREFILL : 0|1@0+ (1,0) [0|1] "" XXX
  SG_ ACC_MAIN_ON : 6|1@0+ (1,0) [0|1] "" XXX
  SG_ ACC_ACTIVE : 7|1@0+ (1,0) [0|1] "" XXX
  SG_ ACC_GO : 5|1@0+ (1,0) [0|1] "" XXX
@@ -170,9 +171,9 @@ BO_ 748 ACC_CONTROL: 8 XXX
  SG_ GAS_VALID : 15|1@0+ (1,0) [0|1] "" XXX
  SG_ GAS_VALUE : 28|10@0+ (1,0) [0|1023] "" XXX
  SG_ BRAKE_VALID : 30|1@0+ (1,0) [0|1] "" XXX
- SG_ UNKNOWN_1 : 33|1@0+ (1,0) [0|1] "" XXX
+ SG_ POWERTRAIN_TORQUE_ENABLE : 33|1@0+ (1,0) [0|1] "" XXX
  SG_ ACC_HOLD_ENGAGED : 41|1@0+ (1,0) [0|1] "" XXX
- SG_ UNKNOWN_2 : 46|4@0+ (1,0) [0|15] "" XXX
+ SG_ ACC_MAX_GEAR : 46|4@0+ (1,0) [0|15] "" XXX
  SG_ COUNTER : 51|4@0+ (1,0) [0|15] "" XXX
  SG_ CHECKSUM : 63|8@0+ (1,0) [0|255] "" XXX
 
@@ -202,7 +203,11 @@ CM_ SG_ 1500 LKAS_LANE_LINES "0x01 transparent lines, 0x02 left white, 0x03 righ
 CM_ SG_ 1492 LEAD_CAR "lead car present = 4, no car = 2 ";
 CM_ SG_ 498 ACC_STATUS_2 "1 no ACC, 3 icpno ";
 CM_ SG_ 498 ACC_STATUS_1 "0x00 = acc off, 0x03 = acc on, green, 0x02 acc on, white";
-CM_ SG_ 1006 ACC_STATE "0 = ACC off, 6 = ACC active (white), 8 = ACC engaged (green)";
+CM_ SG_ 1006 ACC_STATE "0 = ACC off, 6 = ACC standby/ready (white), 8 = ACC engaged/active (green)";
+CM_ SG_ 748 BRAKE_PREFILL "hydraulic brake precharge pulse asserted briefly before BRAKE_VALID";
+CM_ SG_ 748 POWERTRAIN_TORQUE_ENABLE "1 when ACC allows powertrain torque during active gas request, 0 when inactive or braking";
+CM_ SG_ 748 ACC_MAX_GEAR "maximum allowed ZF 9HP gear (3..9; 9 when ACC inactive)";
 CM_ SG_ 502 LKAS_STATE "2 = active (green), 1 = error";
 CM_ SG_ 1006 ACC_SET_SPEED_KMH "min set appears to be 68 km/h, errors below 59 km/h ";
+VAL_ 1006 ACC_STATE 0 "OFF" 6 "STANDBY" 8 "ENGAGED";
 VAL_ 1262 PRNDL 1 "P" 2 "R" 3 "N" 4 "D" 5 "S";

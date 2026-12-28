@@ -76,7 +76,10 @@ class CAR(Platforms):
   JEEP_CHEROKEE_5TH_GEN = ChryslerPlatformConfig(
     [ChryslerCarDocs("Jeep Cherokee 2019-23")],
     ChryslerCarSpecs(mass=1747., wheelbase=2.70, steerRatio=17.0, minSteerSpeed=18.5),
-    {Bus.pt: 'chrysler_cusw'},
+    {
+      Bus.pt: 'chrysler_cusw',
+      Bus.radar: 'chrysler_cusw_private_fusion',
+    },
   )
   JEEP_GRAND_CHEROKEE = ChryslerPlatformConfig(  # includes 2017 Trailhawk
     [ChryslerCarDocs("Jeep Grand Cherokee 2016-18", video="https://www.youtube.com/watch?v=eLR9o2JkuRk")],

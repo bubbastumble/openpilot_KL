@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import math
+
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import RadarInterfaceBase
-from opendbc.car.chrysler.values import DBC
+from opendbc.car.chrysler.values import CUSW_CARS, DBC
 
 RADAR_MSGS_C = list(range(0x2c2, 0x2d4+2, 2))  # c_ messages 706,...,724
 RADAR_MSGS_D = list(range(0x2a2, 0x2b4+2, 2))  # d_ messages
@@ -22,10 +24,11 @@ def _create_radar_can_parser(car_fingerprint):
   #  ('LONG_DIST', 1074),
   #  ('LONG_DIST', 1075),
 
+  freq = 25 if car_fingerprint in CUSW_CARS else 20
   messages = list(zip(RADAR_MSGS_C +
                       RADAR_MSGS_D,
-                      [20] * msg_n +  # 20Hz (0.05s)
-                      [20] * msg_n, strict=True))  # 20Hz (0.05s)
+                      [freq] * msg_n +
+                      [freq] * msg_n, strict=True))
 
   return CANParser(DBC[car_fingerprint][Bus.radar], messages, 1)
 
@@ -41,6 +44,7 @@ def _address_to_track(address):
 class RadarInterface(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
+    self.is_cusw = CP.carFingerprint in CUSW_CARS
     self.rcp = _create_radar_can_parser(CP.carFingerprint)
     self.updated_messages = set()
     self.trigger_msg = LAST_MSG
@@ -68,10 +72,16 @@ class RadarInterface(RadarInterfaceBase):
         self.pts[trackId].trackId = trackId
 
       if 'LONG_DIST' in cpt:  # c_* message
-        self.pts[trackId].dRel = cpt['LONG_DIST']  # from front of car
-        # our lat_dist is positive to the right in car's frame.
-        # LAT_DIST is right-positive, yRel is left-positive
-        self.pts[trackId].yRel = -cpt['LAT_DIST']  # in car frame's y axis, left is positive
+        d_rel = cpt['LONG_DIST']  # from front of car
+        self.pts[trackId].dRel = d_rel
+        if self.is_cusw:
+          # AZIMUTH_ANGLE is right-positive (deg); yRel is left-positive (m)
+          self.pts[trackId].yRel = -d_rel * math.sin(math.radians(cpt['AZIMUTH_ANGLE']))
+          self.pts[trackId].deprecated.measured = d_rel != 0
+        else:
+          # our lat_dist is positive to the right in car's frame.
+          # LAT_DIST is right-positive, yRel is left-positive
+          self.pts[trackId].yRel = -cpt['LAT_DIST']  # in car frame's y axis, left is positive
       else:  # d_* message
         self.pts[trackId].vRel = cpt['REL_SPEED']
 
