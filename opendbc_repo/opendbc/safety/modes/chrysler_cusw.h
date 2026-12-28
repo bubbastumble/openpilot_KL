@@ -1,4 +1,5 @@
 #include "opendbc/safety/modes/chrysler_common.h"
+#include "opendbc/safety/modes/chrysler_cusw_aol.h"
 
 // The Cherokee EPS faults on an abrupt torque cut. Only allow the controller's
 // exact 100 Hz unwind from a recent, accepted command. Never hold or reverse.
@@ -7,8 +8,9 @@ static uint32_t chrysler_cusw_last_allowed_ts = 0U;
 static uint32_t chrysler_cusw_last_tx_ts = 0U;
 
 static safety_config chrysler_cusw_init(uint16_t param) {
-  SAFETY_UNUSED(param);
   chrysler_cusw_torque_last = 0;
+  chrysler_cusw_last_allowed_ts = 0U;
+  chrysler_cusw_last_tx_ts = 0U;
 
   static const CanMsg CHRYSLER_CUSW_TX_MSGS[] = {
     {0x1F6U, 0, 4, .check_relay = true},
@@ -24,10 +26,13 @@ static safety_config chrysler_cusw_init(uint16_t param) {
     {.msg = {{0x2ECU, 0, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
-  return BUILD_SAFETY_CFG(chrysler_cusw_rx_checks, CHRYSLER_CUSW_TX_MSGS);
+  safety_config ret = BUILD_SAFETY_CFG(chrysler_cusw_rx_checks, CHRYSLER_CUSW_TX_MSGS);
+  chrysler_cusw_aol_configure(param);
+  return ret;
 }
 
 static void chrysler_cusw_rx_hook(const CANPacket_t *msg) {
+  chrysler_cusw_aol_rx(msg);
   if (msg_matches(msg, 0x1ECU, 0U)) {
     // Signal: EPS_STATUS.TORQUE_MOTOR
     int torque_meas_new = ((msg->data[3] & 0xFU) << 8) + msg->data[4] - 2048U;
@@ -76,7 +81,7 @@ static bool chrysler_cusw_tx_hook(const CANPacket_t *msg) {
     // Signal: LKAS_COMMAND.LKAS_CONTROL_BIT
     const bool steer_req = GET_BIT(msg, 12U);
     const uint32_t now = microsecond_timer_get();
-    if (controls_allowed) {
+    if (lateral_controls_allowed()) {
       tx = !steer_torque_cmd_checks(desired_torque, steer_req, CHRYSLER_CUSW_STEERING_LIMITS);
       chrysler_cusw_last_allowed_ts = now;
     } else {
@@ -128,6 +133,7 @@ static uint8_t chrysler_cusw_get_counter(const CANPacket_t *msg) {
 const safety_hooks chrysler_cusw_hooks = {
   .init = chrysler_cusw_init,
   .rx = chrysler_cusw_rx_hook,
+  .optional_rx = chrysler_cusw_aol_optional_rx,
   .tx = chrysler_cusw_tx_hook,
   .get_counter = chrysler_cusw_get_counter,
   .get_checksum = chrysler_get_checksum,

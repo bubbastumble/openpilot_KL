@@ -14,6 +14,7 @@ class TestChryslerAolSafety(unittest.TestCase):
   def select(self, candidate=CAR.CHRYSLER_PACIFICA_2018, *, experience=32):
     self.candidate = candidate
     self.ram = candidate == CAR.RAM_1500_5TH_GEN
+    self.cusw = candidate == CAR.JEEP_CHEROKEE_5TH_GEN
     self.cp = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], False, False, False)
     if experience == 32 and candidate == CAR.CHRYSLER_PACIFICA_2019_HYBRID:
       self.cp.safetyConfigs[0].safetyParam |= 8
@@ -41,12 +42,16 @@ class TestChryslerAolSafety(unittest.TestCase):
       gear = 4
     values = {
       'DAS_3': {'ACC_AVAILABLE': int(main), 'ACC_ACTIVE': int(active)},
+      'ACC_CONTROL': {'ACC_MAIN_ON': int(main), 'ACC_ACTIVE': int(active)},
       'ESP_1': {'Brake_Pedal_State': int(brake)},
+      'BRAKE_3': {'DRIVER_BRAKE_SWITCH': int(brake)},
       'EPS_2': {'EPS_TORQUE_MOTOR': self.ci.CC.apply_torque_last, 'LKAS_STATE': 4 if permanent else 1, 'LKAS_TEMPORARY_FAULT': int(temporary)},
       'EPS_3': {'DASM_FAULT': int(temporary)},
+      'EPS_STATUS': {'TORQUE_MOTOR': self.ci.CC.apply_torque_last, 'LKAS_FAULT': int(permanent)},
       'GEAR': {'PRNDL': gear},
       'Transmission_Status': {'Gear_State': gear},
       'SPEED_1': {'SPEED_LEFT': 20.0, 'SPEED_RIGHT': 20.0},
+      'BRAKE_1': {'VEHICLE_SPEED': 20.0},
       'ESP_8': {'Vehicle_Speed': 14.75 * 3.6},
       'CRUISE_BUTTONS': {'ACC_Cancel': int(cancel)},
     }
@@ -162,7 +167,7 @@ class TestChryslerAolSafety(unittest.TestCase):
       self.assertLessEqual(abs(self.ci.CC.apply_torque_last), self.ci.CC.params.STEER_MAX)
 
   def test_off_and_dashcam_profiles_do_not_negotiate(self):
-    for candidate, experience in ((CAR.CHRYSLER_PACIFICA_2018, 0), (CAR.RAM_1500_5TH_GEN, 0), (CAR.RAM_HD_5TH_GEN, 32), (CAR.JEEP_CHEROKEE_5TH_GEN, 32)):
+    for candidate, experience in ((CAR.CHRYSLER_PACIFICA_2018, 0), (CAR.RAM_1500_5TH_GEN, 0), (CAR.RAM_HD_5TH_GEN, 32), (CAR.JEEP_CHEROKEE_5TH_GEN, 0)):
       self.select(candidate, experience=experience)
       self.native.aol_set_host_request(3)
       self.assertEqual(self.native.aol_get_request_mask(), 0)
