@@ -11,11 +11,17 @@ from openpilot.starpilot.car.cusw_curve_cruise import (
   DT_CTRL,
   INCREASE_INACTIVE_TIMER,
   KPH_TO_MS,
+  LEAD_COMFORT_DECEL_MS2,
+  LEAD_CONFIRM_NS,
+  LEAD_MIN_SPEED_KPH,
+  LEAD_MIN_SPEED_MPH,
+  LEAD_RELEASE_HOLD_NS,
   MANUAL_BUTTON_HOLD_MAX_NS,
   MANUAL_BUTTON_INACTIVE_NS,
   MODEL_MAX_AGE_NS,
   MS_TO_KPH,
   MS_TO_MPH,
+  RADAR_MAX_AGE_NS,
   SEND_BUTTON_DECREASE,
   SEND_BUTTON_INCREASE,
   SEND_BUTTON_NONE,
@@ -82,20 +88,78 @@ def _make_model(curvature: float, *, speed_ms: float = 29.0, distance_m: float =
   )
 
 
-def _make_sm(*, model=None, model_ns: int = 0, seen: bool = True, valid: bool = True):
-  return _FakeSubMaster(model=model, model_ns=model_ns, seen=seen, valid=valid)
+def _make_lead(
+  *,
+  present: bool = True,
+  d_rel: float = 80.0,
+  v_lead: float = 0.1,
+  radar: bool = True,
+  model_prob: float = 0.9,
+):
+  return SimpleNamespace(
+    present=present,
+    dRel=d_rel,
+    vLead=v_lead,
+    radar=radar,
+    modelProb=model_prob,
+  )
+
+
+def _make_sm(
+  *,
+  model=None,
+  model_ns: int = 0,
+  seen: bool = True,
+  valid: bool = True,
+  include_radar: bool = False,
+  lead=None,
+  radar_ns: int = 0,
+  radar_seen: bool = True,
+  radar_valid: bool = True,
+):
+  return _FakeSubMaster(
+    model=model,
+    model_ns=model_ns,
+    seen=seen,
+    valid=valid,
+    include_radar=include_radar,
+    lead=lead,
+    radar_ns=radar_ns,
+    radar_seen=radar_seen,
+    radar_valid=radar_valid,
+  )
 
 
 class _FakeSubMaster:
-  def __init__(self, *, model=None, model_ns: int = 0, seen: bool = True, valid: bool = True):
+  def __init__(
+    self,
+    *,
+    model=None,
+    model_ns: int = 0,
+    seen: bool = True,
+    valid: bool = True,
+    include_radar: bool = False,
+    lead=None,
+    radar_ns: int = 0,
+    radar_seen: bool = True,
+    radar_valid: bool = True,
+  ):
     self.seen = {"modelV2": seen}
     self.valid = {"modelV2": valid}
     self.logMonoTime = {"modelV2": model_ns}
     self._model = model
+    self._include_radar = include_radar
+    self._radar = SimpleNamespace(leadOne=lead) if lead is not None else SimpleNamespace(leadOne=None)
+    if include_radar:
+      self.seen["radarState"] = radar_seen
+      self.valid["radarState"] = radar_valid
+      self.logMonoTime["radarState"] = radar_ns
 
   def __getitem__(self, key: str):
     if key == "modelV2":
       return self._model
+    if key == "radarState" and self._include_radar:
+      return self._radar
     raise KeyError(key)
 
 
@@ -457,6 +521,327 @@ class TestCuswCurveCruise(unittest.TestCase):
     self.assertEqual(desired, "holding")
     self.assertEqual(round(65.0 * MPH_TO_MS * MS_TO_MPH), 65)
     self.assertEqual(round(100.0 * KPH_TO_MS * MS_TO_KPH), 100)
+
+  def test_hwy27_stopped_lead_steps_down_smoothly_to_30_kph_floor(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cluster_kph = 61.0
+    ego_ms = 16.9
+    straight = _make_model(0.0, speed_ms=ego_ms, distance_m=40.0)
+
+    # Confirm Hwy 27 kinematic point (dRel=94.7m, vLead=0.1m/s -> ~47.7 km/h)
+    expected_v_safe = math.sqrt(0.1 * 0.1 + 2.0 * LEAD_COMFORT_DECEL_MS2 * (94.7 - 15.0))
+    self.assertAlmostEqual(expected_v_safe * MS_TO_KPH, 47.67, places=1)
+
+    # Prime lead confirmation for LEAD_CONFIRM_NS at dRel=94.7m
+    saw_decel = False
+    for i in range(60):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=ego_ms)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=94.7, v_lead=0.1, radar=True, model_prob=0.95),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if i * DT_CTRL_NS < LEAD_CONFIRM_NS:
+        self.assertEqual(cmd, SEND_BUTTON_NONE)
+      elif cmd == SEND_BUTTON_DECREASE:
+        saw_decel = True
+        if i % 6 == 0:
+          cluster_kph = max(cluster_kph - 1.0, 1.0)
+      self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+    self.assertTrue(saw_decel)
+    # At dRel=94.7m, target is ~48 km/h, so cluster steps down smoothly into the 50s/48 range (not straight to 30)
+    self.assertLess(cluster_kph, 61.0)
+    self.assertGreaterEqual(cluster_kph, 47.0)
+
+    # Continue closing from dRel=94.7m -> 45m -> 20m: reaches 30 km/h and never drops below 30 km/h
+    t2 = t + 60 * DT_CTRL_NS
+    for i in range(500):
+      now = t2 + i * DT_CTRL_NS
+      model_ns = t2 + (i // 5) * DT_MDL_NS
+      d_rel = max(20.0, 94.7 - i * 0.25)
+      ego_ms = cluster_kph * KPH_TO_MS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=ego_ms)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=d_rel, v_lead=0.1, radar=True, model_prob=0.95),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+      self.assertGreaterEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
+      self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+    self.assertEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
+
+  def test_lead_imperial_floor_is_20_mph(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cluster_mph = 45.0
+    straight = _make_model(0.0, speed_ms=cluster_mph * MPH_TO_MS, distance_m=40.0)
+    for i in range(600):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_mph * MPH_TO_MS, v_ego=cluster_mph * MPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=25.0, v_lead=0.0, radar=True, model_prob=0.9),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=False)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_mph -= 1.0
+      self.assertGreaterEqual(cluster_mph, LEAD_MIN_SPEED_MPH)
+      self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+    self.assertEqual(cluster_mph, LEAD_MIN_SPEED_MPH)
+
+  def test_lead_debounce_ignores_transient_blips(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cs = _make_cs(speed_cluster_ms=61.0 * KPH_TO_MS, v_ego=16.9)
+    straight = _make_model(0.0, speed_ms=16.9, distance_m=40.0)
+
+    # 1-frame and 0.24s blips never trigger decel
+    for blip_frames in (1, int(round(LEAD_CONFIRM_NS / DT_CTRL_NS)) - 1):
+      for i in range(blip_frames):
+        now = t + i * DT_CTRL_NS
+        sm = _make_sm(
+          model=straight,
+          model_ns=now,
+          include_radar=True,
+          lead=_make_lead(d_rel=45.0, v_lead=0.0, radar=True),
+          radar_ns=now,
+        )
+        self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=True), SEND_BUTTON_NONE)
+      # Lead drops for 1 frame -> confirmation timer resets
+      t_drop = t + blip_frames * DT_CTRL_NS
+      sm_empty = _make_sm(
+        model=straight,
+        model_ns=t_drop,
+        include_radar=True,
+        lead=_make_lead(present=False, d_rel=45.0, v_lead=0.0, radar=True),
+        radar_ns=t_drop,
+      )
+      self.assertEqual(ctrl.update(cs, cc, sm_empty, t_drop, is_metric=True), SEND_BUTTON_NONE)
+      t = t_drop + DT_CTRL_NS
+
+  def test_lead_confidence_gating_radar_vs_vision(self):
+    cc = _make_cc()
+    cs = _make_cs(speed_cluster_ms=61.0 * KPH_TO_MS, v_ego=16.9)
+    straight = _make_model(0.0, speed_ms=16.9, distance_m=40.0)
+
+    # Vision-only low confidence (radar=False, modelProb=0.5) never triggers decel
+    for label, lead, expect_decel in (
+      ("vision_low_prob", _make_lead(d_rel=45.0, v_lead=0.0, radar=False, model_prob=0.5), False),
+      ("vision_high_prob", _make_lead(d_rel=45.0, v_lead=0.0, radar=False, model_prob=0.8), True),
+      ("radar_only_low_prob", _make_lead(d_rel=45.0, v_lead=0.0, radar=True, model_prob=0.1), True),
+      ("out_of_range", _make_lead(d_rel=125.0, v_lead=0.0, radar=True, model_prob=0.95), False),
+      ("negative_bad_vlead", _make_lead(d_rel=45.0, v_lead=-2.0, radar=True, model_prob=0.95), False),
+      ("nan_distance", _make_lead(d_rel=math.nan, v_lead=0.0, radar=True, model_prob=0.95), False),
+      ("small_negative_jitter", _make_lead(d_rel=45.0, v_lead=-0.4, radar=True, model_prob=0.95), True),
+    ):
+      with self.subTest(case=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        t = 1_000_000_000
+        saw_decel = False
+        for i in range(45):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          sm = _make_sm(model=straight, model_ns=model_ns, include_radar=True, lead=lead, radar_ns=model_ns)
+          if ctrl.update(cs, cc, sm, now, is_metric=True) == SEND_BUTTON_DECREASE:
+            saw_decel = True
+        self.assertEqual(saw_decel, expect_decel)
+
+  def test_lead_clears_holds_briefly_then_restores_to_driver_set_speed(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    set_kph = 61.0
+    cluster_kph = set_kph
+    straight = _make_model(0.0, speed_ms=16.9, distance_m=40.0)
+
+    # Slow down for a stopped lead first
+    for i in range(120):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=45.0, v_lead=0.1, radar=True, model_prob=0.95),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+    self.assertLess(cluster_kph, set_kph - 10.0)
+
+    # Lead clears -> must hold for LEAD_RELEASE_HOLD_NS before restoring to 61 km/h
+    t_clear = t + 120 * DT_CTRL_NS
+    first_increase_offset_ns = None
+    for i in range(450):
+      now = t_clear + i * DT_CTRL_NS
+      model_ns = t_clear + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(present=False, d_rel=0.0, v_lead=0.0, radar=False, model_prob=0.0),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_INCREASE:
+        if first_increase_offset_ns is None:
+          first_increase_offset_ns = now - t_clear
+        if i % 6 == 0:
+          cluster_kph += 1.0
+      self.assertLessEqual(cluster_kph, set_kph)
+
+    self.assertIsNotNone(first_increase_offset_ns)
+    self.assertGreaterEqual(first_increase_offset_ns, LEAD_RELEASE_HOLD_NS - DT_CTRL_NS)
+    self.assertEqual(round(cluster_kph), round(set_kph))
+    self.assertEqual(ctrl.state, "holding")
+
+    # Lead pulling away faster than driver_set_ms also releases smoothly
+    t_fast = t_clear + 450 * DT_CTRL_NS
+    for i in range(45):
+      now = t_fast + i * DT_CTRL_NS
+      sm_fast = _make_sm(
+        model=straight,
+        model_ns=now,
+        include_radar=True,
+        lead=_make_lead(d_rel=30.0, v_lead=20.0, radar=True, model_prob=0.95),
+        radar_ns=now,
+      )
+      self.assertEqual(ctrl.update(_make_cs(speed_cluster_ms=set_kph * KPH_TO_MS, v_ego=16.9), cc, sm_fast, now, is_metric=True), SEND_BUTTON_NONE)
+
+  def test_lead_overridden_by_manual_button_gas_and_brake(self):
+    for label, pause_kw in (
+      ("gas_pressed", {"gas_pressed": True}),
+      ("brake_pressed", {"brake_pressed": True}),
+      ("manual_decel", {"button_events": [SimpleNamespace(type="decelCruise", pressed=True)]}),
+    ):
+      with self.subTest(case=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        t = 1_000_000_000
+        cc = _make_cc()
+        cs = _make_cs(speed_cluster_ms=61.0 * KPH_TO_MS, v_ego=16.9)
+        straight = _make_model(0.0, speed_ms=16.9, distance_m=40.0)
+        for i in range(40):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          sm = _make_sm(
+            model=straight,
+            model_ns=model_ns,
+            include_radar=True,
+            lead=_make_lead(d_rel=45.0, v_lead=0.0, radar=True, model_prob=0.95),
+            radar_ns=model_ns,
+          )
+          cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+        self.assertEqual(cmd, SEND_BUTTON_DECREASE)
+
+        now = t + 40 * DT_CTRL_NS
+        cs_pause = _make_cs(speed_cluster_ms=61.0 * KPH_TO_MS, v_ego=16.9, **pause_kw)
+        sm = _make_sm(
+          model=straight,
+          model_ns=now,
+          include_radar=True,
+          lead=_make_lead(d_rel=45.0, v_lead=0.0, radar=True, model_prob=0.95),
+          radar_ns=now,
+        )
+        self.assertEqual(ctrl.update(cs_pause, cc, sm, now, is_metric=True), SEND_BUTTON_NONE)
+        self.assertEqual(ctrl.state, "inactive")
+        self.assertEqual(ctrl._lead_confirm_start_ns, 0)
+
+  def test_missing_stale_or_invalid_radar_degrades_to_curve_only(self):
+    cc = _make_cc()
+    cs = _make_cs(speed_cluster_ms=100.0 * KPH_TO_MS, v_ego=100.0 * KPH_TO_MS)
+    curve = _make_model(0.015, speed_ms=100.0 * KPH_TO_MS, distance_m=30.0)
+    t = 2_000_000_000
+
+    for label, sm_kw in (
+      ("missing_radar", {"include_radar": False}),
+      ("unseen_radar", {"include_radar": True, "radar_seen": False, "lead": _make_lead(d_rel=30.0, v_lead=0.0)}),
+      ("invalid_radar", {"include_radar": True, "radar_valid": False, "lead": _make_lead(d_rel=30.0, v_lead=0.0)}),
+      ("stale_radar", {"include_radar": True, "lead": _make_lead(d_rel=30.0, v_lead=0.0), "radar_ns": t - RADAR_MAX_AGE_NS - 1}),
+    ):
+      with self.subTest(case=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        # Straight road: bad radar never causes spurious decel
+        straight = _make_model(0.0, speed_ms=100.0 * KPH_TO_MS, distance_m=40.0)
+        for i in range(40):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          kw = dict(sm_kw)
+          if kw.get("include_radar") and "radar_ns" not in kw:
+            kw["radar_ns"] = model_ns
+          sm = _make_sm(model=straight, model_ns=model_ns, **kw)
+          self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=True), SEND_BUTTON_NONE)
+
+        # Curve road: curve slowdown still works with zero crashes
+        saw_curve_decel = False
+        for i in range(40, 120):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          kw = dict(sm_kw)
+          if kw.get("include_radar") and "radar_ns" not in kw:
+            kw["radar_ns"] = model_ns
+          sm = _make_sm(model=curve, model_ns=model_ns, **kw)
+          if ctrl.update(cs, cc, sm, now, is_metric=True) == SEND_BUTTON_DECREASE:
+            saw_curve_decel = True
+        self.assertTrue(saw_curve_decel)
+
+  def test_lead_floor_does_not_lower_curve_floor_and_combined_takes_min(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    cluster_kph = 61.0
+    # Simultaneous tight curve (~40.2 km/h floor) and close stopped lead (~30 km/h floor) -> reaches 30 km/h
+    curve = _make_model(0.1, speed_ms=16.9, distance_m=15.0)
+    for i in range(600):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=curve,
+        model_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=30.0, v_lead=0.0, radar=True, model_prob=0.95),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+      self.assertGreaterEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
+    self.assertEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
+
+    # Curve alone (no lead) still respects MIN_SPEED floor (~40.2 km/h -> 41 km/h metric)
+    ctrl.reset()
+    cluster_kph = 61.0
+    for i in range(600):
+      now = t + (600 + i) * DT_CTRL_NS
+      model_ns = t + ((600 + i) // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(model=curve, model_ns=model_ns, include_radar=False)
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+      self.assertGreaterEqual(cluster_kph * KPH_TO_MS, MIN_SPEED)
+    self.assertEqual(cluster_kph, math.ceil(MIN_SPEED * MS_TO_KPH - 1e-9))
 
 
 if __name__ == "__main__":

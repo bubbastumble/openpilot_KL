@@ -535,20 +535,23 @@ class Car(VehicleKeepalive):
     self.slc_source_floor_ns = 0
     self.cusw_curve_cruise = None
     if self.CP.carFingerprint == "JEEP_CHEROKEE_5TH_GEN":
-      if 'modelV2' not in subscribed_services:
+      cusw_services = ('modelV2', 'radarState')
+      missing_cusw_services = [service for service in cusw_services if service not in subscribed_services]
+      if missing_cusw_services:
         prev_ignore_alive = list(self.sm.ignore_alive)
         prev_ignore_valid = list(self.sm.ignore_valid)
         prev_ignore_avg_freq = list(self.sm.ignore_average_freq)
-        subscribed_services.append('modelV2')
+        subscribed_services.extend(missing_cusw_services)
         self.sm = messaging.SubMaster(subscribed_services,
                                       ignore_alive=prev_ignore_alive,
                                       ignore_valid=prev_ignore_valid,
                                       ignore_avg_freq=prev_ignore_avg_freq)
       for ignored in (self.sm.ignore_alive, self.sm.ignore_valid, self.sm.ignore_average_freq):
-        if isinstance(ignored, set):
-          ignored.add('modelV2')
-        elif 'modelV2' not in ignored:
-          ignored.append('modelV2')
+        for service in cusw_services:
+          if isinstance(ignored, set):
+            ignored.add(service)
+          elif service not in ignored:
+            ignored.append(service)
       from openpilot.starpilot.car.cusw_curve_cruise import CURVE_SPEED_PARAM, CuswCurveCruise
       self.cusw_curve_cruise = CuswCurveCruise(enabled=self.params.get_bool(CURVE_SPEED_PARAM))
       if hasattr(self.CI, 'CS'):
