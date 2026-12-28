@@ -248,7 +248,11 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 	}
 
 	s.roadFixMonoTime, s.roadFixGeneration = sample.FixMonoTime, sample.SourceGeneration
-	way, err := GetCurrentWay(s.CurrentWay, s.NextWays, &s.Data, location, &s.track, sample.FixMonoTime)
+	matchNextWays := s.NextWays
+	if s.ShadowOnly {
+		matchNextWays = nil
+	}
+	way, err := GetCurrentWay(s.CurrentWay, matchNextWays, &s.Data, location, &s.track, sample.FixMonoTime)
 	if err != nil || way.Way.Nodes.Len() < 2 {
 		s.clearRoadDerived()
 		s.RoadStatus = custom.MapdOut_SampleStatus_noMatch
@@ -268,24 +272,30 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 	s.CurrentWay = way
 	s.navigationHold = holdOf(&way.Way)
 	s.NavigationBranches = s.localNavigationBranches()
-	if !s.ShadowOnly {
-		s.NextWays, err = NextWays(location, way, &s.Data, way.OnWay.IsForward)
-		if err != nil {
-			s.NextWays = nil
-		}
-		s.Curvatures, err = GetStateCurvatures(s)
-		if err != nil {
-			s.Curvatures = nil
-			s.TargetVelocities = nil
-			s.MapCurveSpeed = 0
-		} else {
-			s.TargetVelocities = GetTargetVelocities(s.Curvatures, s.TargetVelocities)
-		}
-	} else {
+	s.NextWays, err = NextWays(location, way, &s.Data, way.OnWay.IsForward)
+	if err != nil {
 		s.NextWays = nil
+	}
+	s.Curvatures, err = GetStateCurvatures(s)
+	if err != nil {
 		s.Curvatures = nil
 		s.TargetVelocities = nil
 		s.MapCurveSpeed = 0
+	} else {
+		s.TargetVelocities = GetTargetVelocities(s.Curvatures, s.TargetVelocities)
+	}
+	if s.ShadowOnly {
+		vEgo := location.Speed()
+		if math.IsNaN(float64(vEgo)) || math.IsInf(float64(vEgo), 0) || vEgo < 0 {
+			vEgo = 0
+		}
+		s.Car.VEgo = vEgo
+		s.Car.AEgo = 0
+		if len(s.TargetVelocities) > 0 {
+			UpdateCurveSpeed(s)
+		} else {
+			s.MapCurveSpeed = 0
+		}
 	}
 	limit := way.EffectiveMaxSpeed()
 	if math.IsNaN(limit) || math.IsInf(limit, 0) || limit < 0 || limit > math.MaxFloat32 {
@@ -314,7 +324,7 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 		// A hold keeps the track's age fresh but not its distance budget.
 		s.track.held, s.track.fixMonoTime = false, sample.FixMonoTime
 	} else {
-		s.track.set(way, s.NextWays, sample.FixMonoTime)
+		s.track.set(way, matchNextWays, sample.FixMonoTime)
 	}
 }
 
@@ -469,9 +479,9 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 	output.SetRoadContext(custom.RoadContext(s.CurrentWay.Way.Context()))
 	output.SetHighwayClass(custom.HighwayClass(s.CurrentWay.Way.HighwayClass()))
 	output.SetEstimatedRoadWidth(s.CurrentWay.Way.Width())
+	output.SetMapCurveSpeed(s.MapCurveSpeed)
 	if !s.ShadowOnly {
 		output.SetVisionCurveSpeed(s.VisionCurveSpeed)
-		output.SetMapCurveSpeed(s.MapCurveSpeed)
 		output.SetSuggestedSpeed(s.SuggestedSpeed())
 	}
 	output.SetDistanceFromWayCenter(float32(s.CurrentWay.OnWay.Distance.Distance))

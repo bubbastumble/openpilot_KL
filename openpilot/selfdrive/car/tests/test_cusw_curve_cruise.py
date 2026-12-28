@@ -5,6 +5,7 @@ import math
 import unittest
 
 from openpilot.starpilot.car.cusw_curve_cruise import (
+  CURVE_RELEASE_HOLD_NS,
   CUSW_FINGERPRINT,
   CuswCurveCruise,
   DECREASE_INACTIVE_TIMER,
@@ -18,6 +19,7 @@ from openpilot.starpilot.car.cusw_curve_cruise import (
   LEAD_RELEASE_HOLD_NS,
   MANUAL_BUTTON_HOLD_MAX_NS,
   MANUAL_BUTTON_INACTIVE_NS,
+  MAPD_MAX_AGE_NS,
   MODEL_MAX_AGE_NS,
   MS_TO_KPH,
   MS_TO_MPH,
@@ -105,6 +107,19 @@ def _make_lead(
   )
 
 
+def _make_mapd(
+  *,
+  tile_loaded: bool = True,
+  road_status: object = "matchedLimit",
+  map_curve_speed: float = 0.0,
+):
+  return SimpleNamespace(
+    tileLoaded=tile_loaded,
+    roadStatus=road_status,
+    mapCurveSpeed=map_curve_speed,
+  )
+
+
 def _make_sm(
   *,
   model=None,
@@ -116,6 +131,11 @@ def _make_sm(
   radar_ns: int = 0,
   radar_seen: bool = True,
   radar_valid: bool = True,
+  include_mapd: bool = False,
+  mapd=None,
+  mapd_ns: int = 0,
+  mapd_seen: bool = True,
+  mapd_valid: bool = True,
 ):
   return _FakeSubMaster(
     model=model,
@@ -127,6 +147,11 @@ def _make_sm(
     radar_ns=radar_ns,
     radar_seen=radar_seen,
     radar_valid=radar_valid,
+    include_mapd=include_mapd,
+    mapd=mapd,
+    mapd_ns=mapd_ns,
+    mapd_seen=mapd_seen,
+    mapd_valid=mapd_valid,
   )
 
 
@@ -143,6 +168,11 @@ class _FakeSubMaster:
     radar_ns: int = 0,
     radar_seen: bool = True,
     radar_valid: bool = True,
+    include_mapd: bool = False,
+    mapd=None,
+    mapd_ns: int = 0,
+    mapd_seen: bool = True,
+    mapd_valid: bool = True,
   ):
     self.seen = {"modelV2": seen}
     self.valid = {"modelV2": valid}
@@ -154,12 +184,20 @@ class _FakeSubMaster:
       self.seen["radarState"] = radar_seen
       self.valid["radarState"] = radar_valid
       self.logMonoTime["radarState"] = radar_ns
+    self._include_mapd = include_mapd
+    self._mapd = mapd
+    if include_mapd:
+      self.seen["mapdOut"] = mapd_seen
+      self.valid["mapdOut"] = mapd_valid
+      self.logMonoTime["mapdOut"] = mapd_ns
 
   def __getitem__(self, key: str):
     if key == "modelV2":
       return self._model
     if key == "radarState" and self._include_radar:
       return self._radar
+    if key == "mapdOut" and self._include_mapd:
+      return self._mapd
     raise KeyError(key)
 
 
@@ -266,7 +304,7 @@ class TestCuswCurveCruise(unittest.TestCase):
         self.assertLess(low_cluster, set_val - 5.0)
         self.assertGreaterEqual(low_cluster * conv, MIN_SPEED)
 
-        # Phase 2: straight road after curve -> holds for 3.5s then restores cleanly back to exact driver set speed
+        # Phase 2: straight road after curve -> holds for 1.0s then restores cleanly back to exact driver set speed
         t2 = t + 250 * DT_CTRL_NS
         for i in range(1000):
           now = t2 + i * DT_CTRL_NS
@@ -460,7 +498,7 @@ class TestCuswCurveCruise(unittest.TestCase):
         cluster_mph -= 1.0
     self.assertLess(cluster_mph, 65.0)
 
-    # Model goes stale -> smoothly sends INCREASE back toward 65 mph once 3.5s curve hold expires
+    # Model goes stale -> smoothly sends INCREASE back toward 65 mph once 1.0s curve hold expires
     t_stale = t2 + 60 * DT_CTRL_NS
     last_good_ns = t2 + 59 // 5 * DT_MDL_NS
     saw_restore = False
@@ -842,6 +880,242 @@ class TestCuswCurveCruise(unittest.TestCase):
         cluster_kph -= 1.0
       self.assertGreaterEqual(cluster_kph * KPH_TO_MS, MIN_SPEED)
     self.assertEqual(cluster_kph, math.ceil(MIN_SPEED * MS_TO_KPH - 1e-9))
+
+  def test_map_curve_slows_when_vision_straight_and_accepts_enum_forms(self):
+    self.assertEqual(CURVE_RELEASE_HOLD_NS, 1_000_000_000)
+    cc = _make_cc()
+    for label, status in (
+      ("str_matched_limit", "matchedLimit"),
+      ("str_matched_no_limit", "matchedNoLimit"),
+      ("raw_matched_limit", _FakeEnum(5)),
+      ("raw_matched_no_limit", _FakeEnum(4)),
+    ):
+      with self.subTest(status=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        t = 1_000_000_000
+        cluster_kph = 100.0
+        straight = _make_model(0.0, speed_ms=cluster_kph * KPH_TO_MS, distance_m=40.0)
+        target_kph = 75.0
+        saw_decel = False
+        for i in range(300):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+          sm = _make_sm(
+            model=straight,
+            model_ns=model_ns,
+            include_mapd=True,
+            mapd=_make_mapd(tile_loaded=True, road_status=status, map_curve_speed=target_kph * KPH_TO_MS),
+            mapd_ns=model_ns,
+          )
+          cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+          if cmd == SEND_BUTTON_DECREASE:
+            saw_decel = True
+            if i % 6 == 0:
+              cluster_kph -= 1.0
+          self.assertNotEqual(cmd, SEND_BUTTON_INCREASE)
+          self.assertGreaterEqual(cluster_kph, target_kph)
+        self.assertTrue(saw_decel)
+        self.assertEqual(cluster_kph, target_kph)
+
+  def test_map_curve_back_to_back_scurves_then_1s_restore(self):
+    ctrl = CuswCurveCruise(enabled=True)
+    t = 1_000_000_000
+    cc = _make_cc()
+    set_kph = 100.0
+    cluster_kph = set_kph
+    straight = _make_model(0.0, speed_ms=cluster_kph * KPH_TO_MS, distance_m=40.0)
+
+    def step(now_ns: int, map_curve_kph: float) -> int:
+      nonlocal cluster_kph
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=now_ns,
+        include_mapd=True,
+        mapd=_make_mapd(map_curve_speed=map_curve_kph * KPH_TO_MS),
+        mapd_ns=now_ns,
+      )
+      return ctrl.update(cs, cc, sm, now_ns, is_metric=True)
+
+    # First curve pulls speed down to 80 km/h
+    for i in range(180):
+      cmd = step(t + i * DT_CTRL_NS, 80.0)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+    self.assertEqual(cluster_kph, 80.0)
+
+    # Brief 0.6s straight gap between S-curve apexes (< 1.0s hold): must not pulse increase
+    t_gap = t + 180 * DT_CTRL_NS
+    for i in range(60):
+      self.assertNotEqual(step(t_gap + i * DT_CTRL_NS, 0.0), SEND_BUTTON_INCREASE)
+
+    # Second curve holds speed down at 80 km/h
+    t_c2 = t_gap + 60 * DT_CTRL_NS
+    for i in range(50):
+      self.assertNotEqual(step(t_c2 + i * DT_CTRL_NS, 80.0), SEND_BUTTON_INCREASE)
+
+    # Final curve clears to 0 -> holds 1.0s, then restores cleanly back to 100 km/h
+    t_clear = t_c2 + 50 * DT_CTRL_NS
+    first_increase_offset_ns = None
+    for i in range(400):
+      now = t_clear + i * DT_CTRL_NS
+      cmd = step(now, 0.0)
+      if cmd == SEND_BUTTON_INCREASE:
+        if first_increase_offset_ns is None:
+          first_increase_offset_ns = now - t_clear
+        if i % 6 == 0:
+          cluster_kph += 1.0
+      self.assertLessEqual(cluster_kph, set_kph)
+    self.assertIsNotNone(first_increase_offset_ns)
+    self.assertGreaterEqual(first_increase_offset_ns, CURVE_RELEASE_HOLD_NS - DT_CTRL_NS)
+    self.assertLess(first_increase_offset_ns, CURVE_RELEASE_HOLD_NS + 300_000_000)
+    self.assertEqual(round(cluster_kph), round(set_kph))
+    self.assertEqual(ctrl.state, "holding")
+
+  def test_missing_stale_invalid_or_unmatched_mapd_degrades_gracefully(self):
+    cc = _make_cc()
+    cs = _make_cs(speed_cluster_ms=100.0 * KPH_TO_MS, v_ego=100.0 * KPH_TO_MS)
+    straight = _make_model(0.0, speed_ms=100.0 * KPH_TO_MS, distance_m=40.0)
+    curve = _make_model(0.015, speed_ms=100.0 * KPH_TO_MS, distance_m=30.0)
+    t = 5_000_000_000
+
+    bad_cases = [
+      ("missing_mapd", {"include_mapd": False}),
+      ("unseen_mapd", {"include_mapd": True, "mapd_seen": False, "mapd": _make_mapd(map_curve_speed=15.0)}),
+      ("invalid_mapd", {"include_mapd": True, "mapd_valid": False, "mapd": _make_mapd(map_curve_speed=15.0)}),
+      ("stale_mapd", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=15.0), "mapd_ns": t - MAPD_MAX_AGE_NS - 1}),
+      ("future_mapd", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=15.0), "mapd_ns": t + 10_000_000_000}),
+      ("tile_unloaded", {"include_mapd": True, "mapd": _make_mapd(tile_loaded=False, map_curve_speed=15.0)}),
+      ("status_unknown", {"include_mapd": True, "mapd": _make_mapd(road_status="unknown", map_curve_speed=15.0)}),
+      ("status_no_gps", {"include_mapd": True, "mapd": _make_mapd(road_status="noGps", map_curve_speed=15.0)}),
+      ("status_no_coverage", {"include_mapd": True, "mapd": _make_mapd(road_status="noCoverage", map_curve_speed=15.0)}),
+      ("status_no_match", {"include_mapd": True, "mapd": _make_mapd(road_status="noMatch", map_curve_speed=15.0)}),
+      ("status_raw_no_match", {"include_mapd": True, "mapd": _make_mapd(road_status=_FakeEnum(3), map_curve_speed=15.0)}),
+      ("zero_speed", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=0.0)}),
+      ("negative_speed", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=-5.0)}),
+      ("nan_speed", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=math.nan)}),
+      ("inf_speed", {"include_mapd": True, "mapd": _make_mapd(map_curve_speed=math.inf)}),
+    ]
+    for label, sm_kw in bad_cases:
+      with self.subTest(case=label):
+        ctrl = CuswCurveCruise(enabled=True)
+        for i in range(30):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          kw = dict(sm_kw)
+          if kw.get("include_mapd") and "mapd_ns" not in kw:
+            kw["mapd_ns"] = model_ns
+          sm = _make_sm(model=straight, model_ns=model_ns, **kw)
+          self.assertEqual(ctrl.update(cs, cc, sm, now, is_metric=True), SEND_BUTTON_NONE)
+
+        # Vision curve + lead still work normally while mapdOut is degraded.
+        saw_decel = False
+        for i in range(30, 100):
+          now = t + i * DT_CTRL_NS
+          model_ns = t + (i // 5) * DT_MDL_NS
+          kw = dict(sm_kw)
+          if kw.get("include_mapd") and "mapd_ns" not in kw:
+            kw["mapd_ns"] = model_ns
+          sm = _make_sm(
+            model=curve,
+            model_ns=model_ns,
+            include_radar=True,
+            lead=_make_lead(d_rel=45.0, v_lead=0.0, radar=True, model_prob=0.95),
+            radar_ns=model_ns,
+            **kw,
+          )
+          if ctrl.update(cs, cc, sm, now, is_metric=True) == SEND_BUTTON_DECREASE:
+            saw_decel = True
+        self.assertTrue(saw_decel)
+
+  def test_combined_vision_map_lead_arbitration_and_floors(self):
+    cc = _make_cc()
+    t = 1_000_000_000
+
+    # Map curve alone below MIN_SPEED still clamps to MIN_SPEED (41 km/h metric)
+    ctrl = CuswCurveCruise(enabled=True)
+    cluster_kph = 70.0
+    straight = _make_model(0.0, speed_ms=cluster_kph * KPH_TO_MS, distance_m=40.0)
+    for i in range(400):
+      now = t + i * DT_CTRL_NS
+      model_ns = t + (i // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_mapd=True,
+        mapd=_make_mapd(map_curve_speed=5.0),
+        mapd_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+      self.assertGreaterEqual(cluster_kph * KPH_TO_MS, MIN_SPEED)
+    self.assertEqual(cluster_kph, math.ceil(MIN_SPEED * MS_TO_KPH - 1e-9))
+
+    # Map curve tighter than vision curve -> map target wins
+    ctrl.reset()
+    cluster_kph = 100.0
+    mild_vision = _make_model(0.002, speed_ms=cluster_kph * KPH_TO_MS, distance_m=40.0)
+    for i in range(300):
+      now = t + (400 + i) * DT_CTRL_NS
+      model_ns = t + ((400 + i) // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=mild_vision,
+        model_ns=model_ns,
+        include_mapd=True,
+        mapd=_make_mapd(map_curve_speed=65.0 * KPH_TO_MS),
+        mapd_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+    self.assertEqual(cluster_kph, 65.0)
+
+    # Vision curve tighter than map curve -> vision target wins
+    ctrl.reset()
+    cluster_kph = 100.0
+    tight_vision = _make_model(0.015, speed_ms=cluster_kph * KPH_TO_MS, distance_m=30.0)
+    for i in range(300):
+      now = t + (700 + i) * DT_CTRL_NS
+      model_ns = t + ((700 + i) // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=tight_vision,
+        model_ns=model_ns,
+        include_mapd=True,
+        mapd=_make_mapd(map_curve_speed=90.0 * KPH_TO_MS),
+        mapd_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+    self.assertLess(cluster_kph, 80.0)
+
+    # Lead tighter than map curve (and below MIN_SPEED) -> lead wins down to 30 km/h
+    ctrl.reset()
+    cluster_kph = 70.0
+    for i in range(500):
+      now = t + (1000 + i) * DT_CTRL_NS
+      model_ns = t + ((1000 + i) // 5) * DT_MDL_NS
+      cs = _make_cs(speed_cluster_ms=cluster_kph * KPH_TO_MS, v_ego=cluster_kph * KPH_TO_MS)
+      sm = _make_sm(
+        model=straight,
+        model_ns=model_ns,
+        include_mapd=True,
+        mapd=_make_mapd(map_curve_speed=5.0),
+        mapd_ns=model_ns,
+        include_radar=True,
+        lead=_make_lead(d_rel=25.0, v_lead=0.0, radar=True, model_prob=0.95),
+        radar_ns=model_ns,
+      )
+      cmd = ctrl.update(cs, cc, sm, now, is_metric=True)
+      if cmd == SEND_BUTTON_DECREASE and i % 6 == 0:
+        cluster_kph -= 1.0
+      self.assertGreaterEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
+    self.assertEqual(cluster_kph, LEAD_MIN_SPEED_KPH)
 
 
 if __name__ == "__main__":

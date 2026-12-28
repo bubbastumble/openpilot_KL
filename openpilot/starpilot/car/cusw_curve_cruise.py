@@ -2,9 +2,10 @@
 
 Only runs for the 5th-gen Jeep Cherokee CUSW platform when ``CurveSpeedController``
 is enabled. Pulses stock ACC cruise buttons (0x2FA via ``CS.redneck_send_button``)
-to slow for upcoming model curves or slower/stopped lead cars (down to 30 km/h /
-20 mph for lead approach, letting stock Jeep ACC radar take over) and restore back
-to the driver's set speed. No speed-limit-controller adjustments are performed here.
+to slow for upcoming model or OSM map curves, or slower/stopped lead cars (down
+to 30 km/h / 20 mph for lead approach, letting stock Jeep ACC radar take over)
+and restore back to the driver's set speed. No speed-limit-controller adjustments
+are performed here.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ MANUAL_BUTTON_HOLD_MAX_NS = 5_000_000_000
 
 MODEL_MAX_AGE_NS = 500_000_000
 RADAR_MAX_AGE_NS = 500_000_000
+MAPD_MAX_AGE_NS = 2_000_000_000
 LEAD_MAX_DIST_M = 120.0
 LEAD_MIN_V_LEAD_MS = -1.0
 LEAD_MODEL_PROB_MIN = 0.75
@@ -59,12 +61,13 @@ HYSTERESIS_KPH = 1.5
 HYSTERESIS_MS = HYSTERESIS_KPH * KPH_TO_MS
 DECREASE_HYSTERESIS_KPH = 1.0
 DECREASE_HYSTERESIS_MS = DECREASE_HYSTERESIS_KPH * KPH_TO_MS
-CURVE_RELEASE_HOLD_S = 3.5
+CURVE_RELEASE_HOLD_S = 1.0
 CURVE_RELEASE_HOLD_NS = int(CURVE_RELEASE_HOLD_S * 1e9)
 RESTORE_TOLERANCE_MS = 0.1
 
 SPEED_BUTTONS = frozenset({"accelCruise", "decelCruise", "setCruise"})
 PAUSE_BUTTONS = frozenset({"accelCruise", "decelCruise", "setCruise", "resumeCruise", "cancel", "mainCruise"})
+_MAPD_MATCHED_STATUSES = frozenset({"matchedNoLimit", "matchedLimit"})
 
 # Matches opendbc/car/car.capnp CarState.ButtonEvent.Type without importing capnp
 _BUTTON_RAW_TO_NAME = {
@@ -75,6 +78,12 @@ _BUTTON_RAW_TO_NAME = {
   9: "setCruise",
   10: "resumeCruise",
   11: "gapAdjustCruise",
+}
+
+# Matches cereal/custom.capnp MapdOut.SampleStatus without importing capnp
+_MAPD_STATUS_RAW_TO_NAME = {
+  4: "matchedNoLimit",
+  5: "matchedLimit",
 }
 
 
@@ -109,6 +118,20 @@ def _button_name(event_type: object) -> str | None:
   if isinstance(event_type, int) and not isinstance(event_type, bool):
     return _BUTTON_RAW_TO_NAME.get(event_type)
   name = getattr(event_type, "name", None)
+  return name if isinstance(name, str) else None
+
+
+def _mapd_status_name(status: object) -> str | None:
+  if isinstance(status, str):
+    return status
+  if hasattr(status, "raw"):
+    try:
+      return _MAPD_STATUS_RAW_TO_NAME.get(int(status.raw))
+    except (TypeError, ValueError):
+      return None
+  if isinstance(status, int) and not isinstance(status, bool):
+    return _MAPD_STATUS_RAW_TO_NAME.get(status)
+  name = getattr(status, "name", None)
   return name if isinstance(name, str) else None
 
 
@@ -281,6 +304,32 @@ class CuswCurveCruise:
     cached = self._target_ms if self._target_ms is not None else driver_set_ms
     self._target_ms = min(driver_set_ms, max(floor_ms, cached))
     return self._target_ms
+
+  def _update_map_curve_target(self, sm, now_ns: int, driver_set_ms: float) -> float:
+    floor_ms = min(MIN_SPEED, driver_set_ms)
+    try:
+      seen = bool(sm.seen.get("mapdOut", False))
+      valid = bool(sm.valid.get("mapdOut", False))
+      mapd_ns = int(sm.logMonoTime.get("mapdOut", 0) or 0)
+    except (AttributeError, KeyError, TypeError, ValueError):
+      return driver_set_ms
+
+    if not (seen and valid and 0 < mapd_ns <= now_ns and now_ns - mapd_ns <= MAPD_MAX_AGE_NS):
+      return driver_set_ms
+
+    try:
+      mapd = sm["mapdOut"]
+    except (AttributeError, KeyError, TypeError):
+      return driver_set_ms
+    if mapd is None or not bool(getattr(mapd, "tileLoaded", False)):
+      return driver_set_ms
+    if _mapd_status_name(getattr(mapd, "roadStatus", None)) not in _MAPD_MATCHED_STATUSES:
+      return driver_set_ms
+
+    map_curve_ms = _finite_positive(getattr(mapd, "mapCurveSpeed", 0.0))
+    if map_curve_ms <= 0.0:
+      return driver_set_ms
+    return min(driver_set_ms, max(floor_ms, map_curve_ms))
 
   @staticmethod
   def _lead_floor_ms(driver_set_ms: float, is_metric: bool) -> float:
@@ -471,7 +520,9 @@ class CuswCurveCruise:
 
     curve_floor_ms = min(MIN_SPEED, driver_set_ms)
     lead_floor_ms = self._lead_floor_ms(driver_set_ms, is_metric)
-    curve_target_ms = self._update_curve_target(cs, sm, now_ns, driver_set_ms)
+    vision_curve_ms = self._update_curve_target(cs, sm, now_ns, driver_set_ms)
+    map_curve_ms = self._update_map_curve_target(sm, now_ns, driver_set_ms)
+    curve_target_ms = min(vision_curve_ms, map_curve_ms)
     lead_target_ms = self._update_lead_target(sm, now_ns, driver_set_ms, is_metric=is_metric)
     lead_limited = lead_target_ms < curve_target_ms
     active_floor_ms = lead_floor_ms if lead_limited else curve_floor_ms

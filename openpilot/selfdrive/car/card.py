@@ -535,7 +535,7 @@ class Car(VehicleKeepalive):
     self.slc_source_floor_ns = 0
     self.cusw_curve_cruise = None
     if self.CP.carFingerprint == "JEEP_CHEROKEE_5TH_GEN":
-      cusw_services = ('modelV2', 'radarState')
+      cusw_services = ('modelV2', 'radarState', 'mapdOut')
       missing_cusw_services = [service for service in cusw_services if service not in subscribed_services]
       if missing_cusw_services:
         prev_ignore_alive = list(self.sm.ignore_alive)

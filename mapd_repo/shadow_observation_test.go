@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"pfeifer.dev/mapd/cereal"
 	"pfeifer.dev/mapd/cereal/custom"
 	"pfeifer.dev/mapd/cereal/log"
+	"pfeifer.dev/mapd/cereal/offline"
 	"pfeifer.dev/mapd/maps"
 	m "pfeifer.dev/mapd/math"
 	ms "pfeifer.dev/mapd/settings"
@@ -211,10 +213,136 @@ func TestShadowFreshBundledDefaultsAndParallelAmbiguity(t *testing.T) {
 			if tc.name == "unique" && out.EstimatedRoadWidth() != 7.4 {
 				t.Fatalf("bundled lane width not used: %f", out.EstimatedRoadWidth())
 			}
-			if len(state.NextWays) != 0 || len(state.Curvatures) != 0 || len(state.TargetVelocities) != 0 {
-				t.Fatal("shadow calculated unused car/curve outputs")
+			if out.VisionCurveSpeed() != 0 || out.SuggestedSpeed() != 0 || out.SpeedLimitAccepted() || out.MapCurveSpeed() != 0 {
+				t.Fatalf("shadow published unexpected control/curve fields: vision=%f suggested=%f accepted=%v mapCurve=%f",
+					out.VisionCurveSpeed(), out.SuggestedSpeed(), out.SpeedLimitAccepted(), out.MapCurveSpeed())
 			}
 		})
+	}
+}
+
+func curvedRoadTile(t *testing.T) maps.Offline {
+	t.Helper()
+	msg, seg, err := capnp.NewMessage(capnp.SingleSegment(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tile, err := offline.NewRootOffline(seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tile.SetMinLat(35)
+	tile.SetMaxLat(35.25)
+	tile.SetMinLon(-98)
+	tile.SetMaxLon(-97.75)
+	ways, err := tile.NewWays(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := ways.At(0)
+	w.SetId(99)
+	w.SetMaxSpeed(25)
+	w.SetMinLat(35.14)
+	w.SetMaxLat(35.16)
+	w.SetMinLon(-97.91)
+	w.SetMaxLon(-97.89)
+	// Heading north from (35.15, -97.90), then bending right on a ~60 m radius arc ~80 m ahead.
+	pts := [][2]float64{
+		{35.1495, -97.9000},
+		{35.1500, -97.9000},
+		{35.1505, -97.9000},
+		{35.15075, -97.89995},
+		{35.15095, -97.89980},
+		{35.15110, -97.89955},
+		{35.15115, -97.89925},
+		{35.15110, -97.89895},
+	}
+	nodes, err := w.NewNodes(int32(len(pts)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, pt := range pts {
+		nodes.At(i).SetLatitude(pt[0])
+		nodes.At(i).SetLongitude(pt[1])
+	}
+	data, err := msg.MarshalPacked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := maps.ReadOffline(data)
+	if !parsed.Loaded {
+		t.Fatal("curved synthetic tile rejected")
+	}
+	return parsed
+}
+
+func TestShadowComputesMapCurveSpeedAndClearsOnLossOrExpiry(t *testing.T) {
+	prior := ms.Settings
+	defer func() { ms.Settings = prior }()
+	if err := initShadowDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	tile := curvedRoadTile(t)
+	load := func(m.Position) (maps.Offline, error) { return tile, nil }
+	state := State{ShadowOnly: true}
+	state.Init()
+	boot := uint64(20_100_000_000)
+	state.bootNow = func() uint64 { return boot }
+
+	sample := syntheticSample(t, cereal.GpsSourceExternal, 20_000_000_000, 1, true, true)
+	sample.Location.SetSpeed(25.0)
+	event, out := shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return sample, true }, load, time.Unix(0, 0))
+	if !event.Valid() || out.RoadStatus() != custom.MapdOut_SampleStatus_matchedLimit {
+		t.Fatalf("curved road did not match: valid=%v status=%v", event.Valid(), out.RoadStatus())
+	}
+	if out.MapCurveSpeed() <= 0 || out.MapCurveSpeed() >= 25.0 {
+		t.Fatalf("shadow mapCurveSpeed not published for upcoming curve: %f", out.MapCurveSpeed())
+	}
+	if state.Car.VEgo != 25.0 || state.Car.AEgo != 0 {
+		t.Fatalf("shadow car state mismatch: vEgo=%f aEgo=%f", state.Car.VEgo, state.Car.AEgo)
+	}
+	if out.VisionCurveSpeed() != 0 || out.SuggestedSpeed() != 0 || out.SpeedLimitSuggestedSpeed() != 0 || out.SpeedLimitAccepted() || out.NextHazardDistance() != 0 || out.NextAdvisorySpeed() != 0 {
+		t.Fatal("shadow published non-map-curve control fields")
+	}
+
+	// Non-finite / negative GPS speed sanitizes VEgo to 0 without emitting NaN.
+	badSpeed := syntheticSample(t, cereal.GpsSourceExternal, 20_100_000_000, 1, false, true)
+	badSpeed.Location.SetSpeed(float32(math.NaN()))
+	boot = 20_200_000_000
+	_, out = shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return badSpeed, true }, load, time.Unix(0, 1))
+	if state.Car.VEgo != 0 || state.Car.AEgo != 0 || math.IsNaN(float64(out.MapCurveSpeed())) || math.IsInf(float64(out.MapCurveSpeed()), 0) {
+		t.Fatalf("non-finite GPS speed leaked into shadow state: vEgo=%f aEgo=%f mapCurve=%f", state.Car.VEgo, state.Car.AEgo, out.MapCurveSpeed())
+	}
+
+	// Re-establish curve speed, then expire GPS TTL -> must clear completely.
+	fresh := syntheticSample(t, cereal.GpsSourceExternal, 20_200_000_000, 1, false, true)
+	fresh.Location.SetSpeed(25.0)
+	boot = 20_300_000_000
+	_, out = shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return fresh, true }, load, time.Unix(0, 2))
+	if out.MapCurveSpeed() <= 0 {
+		t.Fatalf("expected active mapCurveSpeed before expiry, got %f", out.MapCurveSpeed())
+	}
+	boot = 20_800_000_000
+	event, out = shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return fresh, true }, load, time.Unix(0, 3))
+	if event.Valid() || out.MapCurveSpeed() != 0 || state.MapCurveSpeed != 0 || len(state.TargetVelocities) != 0 || len(state.Curvatures) != 0 || len(state.NextWays) != 0 {
+		t.Fatalf("expired GPS retained curve state: valid=%v outCurve=%f stateCurve=%f tv=%d", event.Valid(), out.MapCurveSpeed(), state.MapCurveSpeed, len(state.TargetVelocities))
+	}
+
+	// Re-establish curve speed, then move off the road -> noMatch must clear completely.
+	fresh2 := syntheticSample(t, cereal.GpsSourceExternal, 20_800_000_000, 1, false, true)
+	fresh2.Location.SetSpeed(25.0)
+	boot = 20_900_000_000
+	_, out = shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return fresh2, true }, load, time.Unix(0, 4))
+	if out.MapCurveSpeed() <= 0 {
+		t.Fatalf("expected active mapCurveSpeed before road loss, got %f", out.MapCurveSpeed())
+	}
+	offRoad := syntheticSample(t, cereal.GpsSourceExternal, 20_900_000_000, 1, false, true)
+	offRoad.Location.SetLongitude(-97.80)
+	offRoad.Location.SetSpeed(25.0)
+	boot = 21_000_000_000
+	event, out = shadowOutput(t, &state, func() (cereal.GpsSample, bool) { return offRoad, true }, load, time.Unix(0, 5))
+	if event.Valid() || out.RoadStatus() != custom.MapdOut_SampleStatus_noMatch || out.MapCurveSpeed() != 0 || state.MapCurveSpeed != 0 || len(state.TargetVelocities) != 0 || len(state.Curvatures) != 0 || len(state.NextWays) != 0 {
+		t.Fatalf("road loss retained curve state: valid=%v status=%v outCurve=%f stateCurve=%f", event.Valid(), out.RoadStatus(), out.MapCurveSpeed(), state.MapCurveSpeed)
 	}
 }
 
