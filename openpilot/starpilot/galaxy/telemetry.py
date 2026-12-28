@@ -107,8 +107,10 @@ def _load_persisted_state():
     if os.path.exists(_LAST_KNOWN_FILE):
       with open(_LAST_KNOWN_FILE, "r") as f:
         data = json.load(f)
+        if not isinstance(data, dict):
+          return
         with _TELEMETRY_LOCK:
-          if "vehicle" in data:
+          if "vehicle" in data and isinstance(data["vehicle"], dict):
             v = data["vehicle"]
             if "fuelLevelPercent" in v:
               _telemetry_state["vehicle"]["fuelLevelPercent"] = v["fuelLevelPercent"]
@@ -119,9 +121,13 @@ def _load_persisted_state():
               odo_mi = v.get("odometerMiles", 76454)
               _telemetry_state["vehicle"]["odometerMiles"] = odo_mi
               _telemetry_state["vehicle"]["odometerKm"] = v.get("odometerKm", int(round(odo_mi * 1.60934)))
-          if "tpms" in data:
-            _telemetry_state["tpms"].update(data["tpms"])
-          if "diagnostics" in data:
+          if "tpms" in data and isinstance(data["tpms"], dict):
+            disk_tpms = data["tpms"]
+            disk_updated_at = float(disk_tpms.get("updatedAt", 0.0) or 0.0)
+            current_updated_at = float(_telemetry_state["tpms"].get("updatedAt", 0.0) or 0.0)
+            if current_updated_at == 0.0 or disk_updated_at >= current_updated_at:
+              _telemetry_state["tpms"].update(disk_tpms)
+          if "diagnostics" in data and isinstance(data["diagnostics"], dict):
             _telemetry_state["diagnostics"].update(data["diagnostics"])
   except Exception:
     pass
@@ -129,6 +135,18 @@ def _load_persisted_state():
 def _save_persisted_state():
   try:
     with _TELEMETRY_LOCK:
+      if os.path.exists(_LAST_KNOWN_FILE):
+        try:
+          with open(_LAST_KNOWN_FILE, "r") as f:
+            disk_data = json.load(f)
+          if isinstance(disk_data, dict) and isinstance(disk_data.get("tpms"), dict):
+            disk_tpms = disk_data["tpms"]
+            disk_updated_at = float(disk_tpms.get("updatedAt", 0.0) or 0.0)
+            current_updated_at = float(_telemetry_state["tpms"].get("updatedAt", 0.0) or 0.0)
+            if disk_updated_at > current_updated_at:
+              _telemetry_state["tpms"].update(disk_tpms)
+        except Exception:
+          pass
       payload = {
         "vehicle": {
           "fuelLevelPercent": _telemetry_state["vehicle"]["fuelLevelPercent"],
@@ -138,12 +156,16 @@ def _save_persisted_state():
           "odometerMiles": _telemetry_state["vehicle"].get("odometerMiles", 76454),
           "odometerKm": _telemetry_state["vehicle"].get("odometerKm", 123041),
         },
-        "tpms": _telemetry_state["tpms"],
-        "diagnostics": _telemetry_state["diagnostics"],
+        "tpms": dict(_telemetry_state["tpms"]),
+        "diagnostics": dict(_telemetry_state["diagnostics"]),
       }
-    os.makedirs(os.path.dirname(_LAST_KNOWN_FILE), exist_ok=True)
-    with open(_LAST_KNOWN_FILE, "w") as f:
+    parent = os.path.dirname(_LAST_KNOWN_FILE)
+    if parent:
+      os.makedirs(parent, exist_ok=True)
+    tmp = f"{_LAST_KNOWN_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
       json.dump(payload, f)
+    os.replace(tmp, _LAST_KNOWN_FILE)
   except Exception:
     pass
 
